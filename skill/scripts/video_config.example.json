@@ -1,0 +1,68 @@
+{
+  "root": ".",
+  "header": "三步搞定XX（替换成你的教程名）",
+  "header_tag": "步骤演示",
+  "name": "demo",
+  "width": 1920,
+  "height": 1080,
+  "fps": 24,
+  "output_dir": "videos",
+  "voice_engine": "xiaoxiao",
+  "voice_xiaoxiao_rate": "+8%",
+  "voice_reuse_local": false,
+  "buffer_sec": 0.8,
+  "gif_sample_step": 18,
+  "colors": {
+    "blue": "#2B6DEB",
+    "orange": "#FF8A3D",
+    "ink": "#1F2733",
+    "bg": "#F4F7FC"
+  },
+  "images": {
+    "cover_img": "images/cover.png",
+    "steps_img": "images/steps.png",
+    "pit_img": "images/pitfalls.png"
+  },
+  "segments": [
+    {
+      "type": "cover",
+      "lines": ["三步搞定XX", "不用插件不花积分", "确定性出图，编号永远连续"],
+      "image": "cover_img",
+      "subtitle": "三步就能搞定，照着做就行",
+      "narration": "这个教程三步搞定，全程不装插件不花积分，照着做就行。"
+    },
+    {
+      "type": "step",
+      "title": "第一步：打开设置",
+      "image": "steps_img",
+      "crop": [60, 70, 1140, 220],
+      "subtitle": "点右上角齿轮进入设置页",
+      "tip": "找不到入口就先更新到最新版",
+      "badge": "01",
+      "narration": "第一步，点右上角的齿轮，进入设置页面。"
+    },
+    {
+      "type": "step",
+      "title": "第二步：新建应用",
+      "image": "steps_img",
+      "crop": [60, 220, 1140, 370],
+      "subtitle": "选择空白模板后点确定",
+      "tip": "别选带示例数据的模板，后面要清理",
+      "badge": "02",
+      "narration": "第二步，选空白模板，点确定。"
+    },
+    {
+      "type": "pit",
+      "title": "避坑提示",
+      "image": "pit_img",
+      "highlight_count": 3,
+      "narration": "三个坑提前说：别用默认字体，先测宽度再画字，导出前检查编号连续。"
+    },
+    {
+      "type": "end",
+      "text": "照着做就行",
+      "image": "cover_img",
+      "narration": "就这么多，照着做就行，有问题评论区问我。"
+    }
+  ]
+}
