@@ -14,13 +14,19 @@ AI 爆文内容生产流水线 Python 库：一条流水线产出「中文步骤
 
 ## 安装
 
-方式一：GitHub 直装（无需 PyPI，推荐国内用户）：
+方式一：Gitee 直装（国内直连最快，推荐）：
+
+```bash
+pip install git+https://gitee.com/yang-xiao000cc/viralpipe.git
+```
+
+方式二：GitHub 直装（海外用户）：
 
 ```bash
 pip install git+https://github.com/bossyang-007/viralpipe.git
 ```
 
-方式二：PyPI（发布后可用）：
+方式三：PyPI（发布后可用）：
 
 ```bash
 pip install viralpipe
