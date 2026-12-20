@@ -10,7 +10,7 @@
 
 - [x] 阶段 1：库骨架（2026-12-20，commit d20f1af）
 - [x] 阶段 2：功能移植与冒烟测试 + pytest 基础用例（voice/draw/article）（2026-12-20，16 用例全过；pip install -e . 顺带验证通过）
-- [x] 阶段 3（P0-A）：公众号草稿箱直发 `wechat_draft` 模块（2026-12-20，commit 63e46c1；token→封面永久素材→draft/add 三步流水 + publish_draft 一键编排；凭据只走环境变量 WECHAT_APPID/WECHAT_APPSECRET；传输层 _get_json/_post_json/_post_multipart 可 monkeypatch，13 项 mock 测试全过；appsecret 未到位，实测待用户配置后进行）
+- [x] 阶段 3（P0-A）：公众号草稿箱直发 `wechat_draft` 模块（2026-12-20，commit 63e46c1；token→封面永久素材→draft/add 三步流水 + publish_draft 一键编排；凭据只走环境变量 WECHAT_APPID/WECHAT_APPSECRET；传输层 _get_json/_post_json/_post_multipart 可 monkeypatch，13 项 mock 测试全过；**2026-12-20 真实凭据实测三步流水全通**：IP 白名单放行 36.21.224.183 后 token/封面素材/草稿箱建稿均成功）
 - [ ] 阶段 4（P0-B）：一稿多尺寸输出（16:9 横版 / 9:16 竖版视频号抖音 / 3:4 小红书）
 - [ ] 阶段 5（P0-C）：LLM 写稿接口 `writer` 模块（OpenAI 兼容可配置，教程类提示词模板内嵌去 AI 化规则，输出结构化 JSON）
 - [x] 阶段 6：打包发布（pip install -e . ✅ + twine 构建/check ✅ + **viralpipe 0.1.0 已发布 PyPI 2026-12-20 实测 pip install viralpipe 成功** + README 三渠道安装段；README 示例图待补）
@@ -35,7 +35,7 @@
 
 ## 备注
 
-- 公众号直发凭据：AppID `wx4f03327e594e30d5` 已由用户提供（2026-12-20），appsecret 待用户提供后写入环境变量 `WECHAT_APPSECRET`（严禁入库硬编码）；阶段 3 模块已就绪（2026-12-20，13 项 mock 测试全过），凭据到位后跑一次真实 publish_draft 实测即闭环。
+- 公众号直发凭据已全部实测打通（2026-12-20）：AppID `wx4f03327e594e30d5`、appsecret 存用户级环境变量（严禁入库硬编码），IP 白名单已放行 36.21.224.183（宽带重拨换 IP 需重加）；真实三步流水实测通过，草稿箱直发能力闭环。
 
 ## 约定
 
