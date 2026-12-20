@@ -13,8 +13,8 @@
 - [ ] 阶段 3（P0-A）：公众号草稿箱直发 `wechat_draft` 模块（access_token → 新建草稿；封面图 media_id 上传；凭据走环境变量，无凭据时 mock 测试）
 - [ ] 阶段 4（P0-B）：一稿多尺寸输出（16:9 横版 / 9:16 竖版视频号抖音 / 3:4 小红书）
 - [ ] 阶段 5（P0-C）：LLM 写稿接口 `writer` 模块（OpenAI 兼容可配置，教程类提示词模板内嵌去 AI 化规则，输出结构化 JSON）
-- [ ] 阶段 6：打包发布（pip install -e . + twine 构建 + README 示例图；推 PyPI 等用户确认）
-- [ ] 阶段 7：WorkBuddy 技能包封装
+- [ ] 阶段 6：打包发布（pip install -e . ✅ + twine 构建 sdist/wheel + README 示例图；推 PyPI 等用户提供 token）
+- [x] 阶段 7：WorkBuddy 技能包封装（2026-12-20 提前完成——用户指令优先；技能位于 ~/.workbuddy/skills/viralpipe/：SKILL.md + references/pipeline-guide.md + scripts/check_env.py 四项自检全过 + video_config.example.json，突出零 token/零积分/确定性/断点续传四大卖点）
 - [ ] 阶段 8：桌面软件 MVP 规划（库内核 + FastAPI/Web UI 壳，只写规划）
 - [ ] 阶段 9：软著申请材料（客体：**教程类干货内容确定性生产流水线软件 V1.0**，2026-12-20 用户定案改名，原「爆文工厂内容生产软件 V1.0」作废；viralpipe 库+流水线脚本；源代码前后各 30 页×50 行 + 用户说明书提纲 + 界面截图）
 
@@ -27,6 +27,8 @@
 
 - 2026-12-20：上轮重构 ROADMAP（定位定案+九阶段清单）后**忘记 commit**，工作区遗留未提交改动——本轮补交（docs commit），并在约定里强调「改完 ROADMAP 当轮必须 commit」。
 - 2026-12-20：pyproject.toml 声明了 `viralpipe = "viralpipe.cli:main"` 入口但 **cli.py 不存在**，`pip install -e .` 后命令不可用——本轮补齐 cli.py（draw/verify/plain 三子命令）并冒烟通过。
+- 2026-12-20（待修）：`video.py` vendored 代码内部仍用 `os` 库，违反「禁用 os」规范，待下一轮重构为 pathlib。
+- 2026-12-20（待修）：`voice.synth_batch` 写出的带前缀段音频（`seg_{prefix}_XX.mp3`）与 `video.build` 的 `voice_reuse_local` 复用文件名（无前缀 `seg_XX.mp3`）不对齐，跨模块跑会重新在线合成一次，待统一命名。
 
 ## 备注
 
