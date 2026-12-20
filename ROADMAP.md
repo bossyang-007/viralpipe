@@ -13,7 +13,7 @@
 - [x] 阶段 3（P0-A）：公众号草稿箱直发 `wechat_draft` 模块（2026-12-20，commit 63e46c1；token→封面永久素材→draft/add 三步流水 + publish_draft 一键编排；凭据只走环境变量 WECHAT_APPID/WECHAT_APPSECRET；传输层 _get_json/_post_json/_post_multipart 可 monkeypatch，13 项 mock 测试全过；appsecret 未到位，实测待用户配置后进行）
 - [ ] 阶段 4（P0-B）：一稿多尺寸输出（16:9 横版 / 9:16 竖版视频号抖音 / 3:4 小红书）
 - [ ] 阶段 5（P0-C）：LLM 写稿接口 `writer` 模块（OpenAI 兼容可配置，教程类提示词模板内嵌去 AI 化规则，输出结构化 JSON）
-- [ ] 阶段 6：打包发布（pip install -e . ✅ + twine 构建 sdist/wheel + README 示例图；推 PyPI 等用户提供 token）
+- [x] 阶段 6：打包发布（pip install -e . ✅ + twine 构建/check ✅ + **viralpipe 0.1.0 已发布 PyPI 2026-12-20 实测 pip install viralpipe 成功** + README 三渠道安装段；README 示例图待补）
 - [x] 阶段 7：WorkBuddy 技能包封装（2026-12-20 提前完成——用户指令优先；技能位于 ~/.workbuddy/skills/viralpipe/：SKILL.md + references/pipeline-guide.md + scripts/check_env.py 四项自检全过 + video_config.example.json，突出零 token/零积分/确定性/断点续传四大卖点）
 - [ ] 阶段 8：桌面软件 MVP 规划（库内核 + FastAPI/Web UI 壳，只写规划）
 - [ ] 阶段 9：软著申请材料（客体：**教程类干货内容确定性生产流水线软件 V1.0**，2026-12-20 用户定案改名，原「爆文工厂内容生产软件 V1.0」作废；viralpipe 库+流水线脚本；源代码前后各 30 页×50 行 + 用户说明书提纲 + 界面截图）
