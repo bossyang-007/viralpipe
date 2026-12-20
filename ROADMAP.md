@@ -10,7 +10,7 @@
 
 - [x] 阶段 1：库骨架（2026-12-20，commit d20f1af）
 - [x] 阶段 2：功能移植与冒烟测试 + pytest 基础用例（voice/draw/article）（2026-12-20，16 用例全过；pip install -e . 顺带验证通过）
-- [ ] 阶段 3（P0-A）：公众号草稿箱直发 `wechat_draft` 模块（access_token → 新建草稿；封面图 media_id 上传；凭据走环境变量，无凭据时 mock 测试）
+- [x] 阶段 3（P0-A）：公众号草稿箱直发 `wechat_draft` 模块（2026-12-20，commit 63e46c1；token→封面永久素材→draft/add 三步流水 + publish_draft 一键编排；凭据只走环境变量 WECHAT_APPID/WECHAT_APPSECRET；传输层 _get_json/_post_json/_post_multipart 可 monkeypatch，13 项 mock 测试全过；appsecret 未到位，实测待用户配置后进行）
 - [ ] 阶段 4（P0-B）：一稿多尺寸输出（16:9 横版 / 9:16 竖版视频号抖音 / 3:4 小红书）
 - [ ] 阶段 5（P0-C）：LLM 写稿接口 `writer` 模块（OpenAI 兼容可配置，教程类提示词模板内嵌去 AI 化规则，输出结构化 JSON）
 - [ ] 阶段 6：打包发布（pip install -e . ✅ + twine 构建 sdist/wheel + README 示例图；推 PyPI 等用户提供 token）
@@ -22,6 +22,7 @@
 
 - 2026-12-20 首查：SaaS 阵营（壹伴/135/秀米）强模板弱确定性配图、无视频产物；开源阵营 gongzuotai 能直写公众号草稿箱（值得对齐）、text2video 只有视频段、Pixelle-Video 要显卡且停更。我们的 P0 三项即对标补强。
 - 2026-12-20 二查：发现最直接的同类开源项目 **article2media**（threerocks，2026-11 v1.6.0，MIT，Claude Code Skill 形态）——一篇文章产出七种形态（长图/小红书 3:4 卡/公众号排版/AI 配音口播短视频等），21 套主题，交付前自动验收不合格报错。三点值得借鉴：① **交付前自动验收**已成该赛道公认卖点（我们 verify_html 已具备，可扩展到 draw/voice 产物验收）；② **AI 生成标识合规**（成片首帧+元数据+发布声明），国内发布合规加分项，可进 P0-B/P0-C 之后的 backlog；③ 它走 Skill 封装路线验证了阶段 7（WorkBuddy 技能包）方向正确。它依赖 Node 22+Chrome 与 Apple Silicon 做本地配音，我们的 PIL+edge-tts 零 Node 零显卡路线在其弱势环境（Windows 低配机）仍是差异化。
+- 2026-12-20 三查：阿里云开发者社区开源复盘（文章→视频全自动管线：GPT-SoVITS 配音 + Whisper 逐字对齐 + Manim/Stable Diffusion 画面 + FFmpeg 合成）+ article2media 细节补充。三点收获：① **Whisper 逐字字幕对齐**（数字滚动/关键词在念到那个字的瞬间出现）远超我们 ffmpeg amix 的段级粗对齐——登记 backlog，voice 产物验收可先做「时长断言」轻量版；② article2media 的工程原则「**让模型做判断，让脚本做测量**」与我们「确定性 PIL 出图」同源，值得写进 README 卖点表述；③ 全开源管线（SoVITS/Whisper/Manim）门槛高环节碎，反衬我们「零配置一条龙」定位的受众价值。
 
 ## 缺陷回流（自我进化：上次产物被人工修正的地方记在这里，本轮修复）
 
@@ -29,10 +30,12 @@
 - 2026-12-20：pyproject.toml 声明了 `viralpipe = "viralpipe.cli:main"` 入口但 **cli.py 不存在**，`pip install -e .` 后命令不可用——本轮补齐 cli.py（draw/verify/plain 三子命令）并冒烟通过。
 - 2026-12-20（待修）：`video.py` vendored 代码内部仍用 `os` 库，违反「禁用 os」规范，待下一轮重构为 pathlib。
 - 2026-12-20（待修）：`voice.synth_batch` 写出的带前缀段音频（`seg_{prefix}_XX.mp3`）与 `video.build` 的 `voice_reuse_local` 复用文件名（无前缀 `seg_XX.mp3`）不对齐，跨模块跑会重新在线合成一次，待统一命名。
+- 2026-12-20（已修，commit 7eb5791）：上两条已修复——video.py 文件操作全部 pathlib 化（仅保留 os.environ 读字体环境变量，属规范允许的「非文件操作」用途，已加注释说明）；`video.build` 音频路径统一走 `seg_audio_path()` 约定（优先 `seg_<prefix>_XX`、旧无前缀文件兜底复用、`audio_dir` 跨模块直读），新增 4 项单元测试 + 无旁白端到端迷你渲染冒烟，36 用例全过。
+- 2026-12-20 本轮自查：git status 干净，无人工修正遗留；上轮会话遗留的 5 个未推送 commit（技能发布包/专家包/README 直装说明）已在本轮随 push 同步远程。
 
 ## 备注
 
-- 公众号直发凭据：AppID `wx4f03327e594e30d5` 已由用户提供（2026-12-20），appsecret 待用户提供后写入环境变量 `WECHAT_APPSECRET`（严禁入库硬编码）；阶段 3 先按 mock 测试推进。
+- 公众号直发凭据：AppID `wx4f03327e594e30d5` 已由用户提供（2026-12-20），appsecret 待用户提供后写入环境变量 `WECHAT_APPSECRET`（严禁入库硬编码）；阶段 3 模块已就绪（2026-12-20，13 项 mock 测试全过），凭据到位后跑一次真实 publish_draft 实测即闭环。
 
 ## 约定
 
