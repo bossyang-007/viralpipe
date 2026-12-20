@@ -21,10 +21,11 @@
 import argparse
 import json
 import math
-import os
+import os  # 仅用于 os.environ 读环境变量（规范禁的是 os 文件操作，文件操作全部 pathlib）
 import platform
 import subprocess
 import wave
+from pathlib import Path  # 文件路径操作统一用 pathlib（代码规范）
 
 import imageio_ffmpeg
 from PIL import Image, ImageDraw, ImageFont
@@ -56,8 +57,8 @@ def _detect_font():
     if custom:
         candidates.insert(0, (custom, custom))
     for reg, bold in candidates:
-        if os.path.exists(reg):
-            return reg, bold if os.path.exists(bold) else reg
+        if Path(reg).exists():  # 字体存在性判断用 pathlib
+            return reg, bold if Path(bold).exists() else reg
     return None, None  # None -> ImageFont.load_default()
 
 
@@ -156,7 +157,7 @@ def init(cfg):
         C.setdefault(k, v)
     root = cfg["root"]
     for key, rel in cfg.get("images", {}).items():
-        IMG[key] = Image.open(os.path.join(root, rel)).convert("RGB")
+        IMG[key] = Image.open(Path(cfg["root"]) / rel).convert("RGB")  # pathlib 拼路径
     # 时间轴：按每段旁白时长 + 缓冲自动累加
     t = 0.0
     SEGS = []
@@ -287,15 +288,16 @@ def frame_at(t):
 
 def tts_xiaoxiao(text, path, retries=3, rate="+8%"):
     """【首选】edge-tts 晓晓神经语音，微软 WaveNet 女声，有真实韵律。WebSocket 会间歇被重置，务必重试。"""
-    import asyncio, edge_tts, os as _os
+    import asyncio, edge_tts  # 延迟导入：不用晓晓时不加载 edge_tts
     voice = CFG.get("voice_name", "zh-CN-XiaoxiaoNeural")
+    path = Path(path)  # 统一为 pathlib 路径对象
     async def one():
         last = None
         for k in range(retries):
             try:
                 c = edge_tts.Communicate(text, voice, rate=rate)
-                await asyncio.wait_for(c.save(path), timeout=25)
-                if _os.path.getsize(path) > 2000:
+                await asyncio.wait_for(c.save(str(path)), timeout=25)
+                if path.stat().st_size > 2000:  # 文件大小校验用 pathlib（替代 os.path.getsize）
                     return
                 last = "small file"
             except Exception as e:
@@ -318,8 +320,7 @@ def tts_neural(text, path, retries=3):
         try:
             data = urllib.request.urlopen(req, timeout=30).read()
             if len(data) > 2000:
-                with open(path, "wb") as f:
-                    f.write(data)
+                Path(path).write_bytes(data)  # 写文件用 pathlib（替代 open/write）
                 return
             last = f"bad payload {len(data)}"
         except Exception as e:
@@ -349,8 +350,23 @@ def wav_duration(path):
         return w.getnframes() / float(w.getframerate())
 
 
+def seg_audio_path(audiodir, index, prefix="", ext=".mp3"):
+    """段音频路径统一约定（缺陷修复：与 voice.synth_batch 命名对齐，防跨模块重新合成）。
+
+    :param audiodir: 音频目录（Path 或字符串）
+    :param index: 段序号（有旁白段落列表中的下标，两位数字补零）
+    :param prefix: 本期独立前缀（voice.synth_batch 写出 seg_<prefix>_XX.mp3）
+    :param ext: 音频扩展名（sapi 引擎 .wav，其余 .mp3）
+    :return: Path 对象；带前缀用 seg_<prefix>_XX<ext>，无前缀回退旧命名 seg_XX<ext>
+    """
+    if prefix:
+        return Path(audiodir) / f"seg_{prefix}_{index:02d}{ext}"
+    return Path(audiodir) / f"seg_{index:02d}{ext}"
+
+
 def media_duration(path):
     """通用时长解析：mp3 用 ffmpeg（wave 库读不了 mp3），wav 用 wave"""
+    path = str(path)  # 兼容 pathlib 路径对象
     if path.lower().endswith(".mp3"):
         import re
         r = subprocess.run([FFMPEG, "-hide_banner", "-i", path],
@@ -364,20 +380,20 @@ def media_duration(path):
 
 def build(cfg):
     init(cfg)
-    root = cfg["root"]
-    outdir = os.path.join(root, cfg.get("output_dir", "videos"))
-    os.makedirs(outdir, exist_ok=True)
+    root = Path(cfg["root"])  # 根目录统一 pathlib
+    outdir = root / cfg.get("output_dir", "videos")
+    outdir.mkdir(parents=True, exist_ok=True)  # 建输出目录（替代 os.makedirs）
     stem = cfg.get("name", "demo")
     fps = cfg.get("fps", 24)
     ow, oh = cfg.get("width", 1920), cfg.get("height", 1080)
 
-    silent = os.path.join(outdir, f"{stem}_silent.mp4")
-    gif_path = os.path.join(outdir, f"{stem}.gif")
-    voice_path = os.path.join(outdir, f"{stem}.mp4")
+    silent = outdir / f"{stem}_silent.mp4"
+    gif_path = outdir / f"{stem}.gif"
+    voice_path = outdir / f"{stem}.mp4"
 
     # 1) 合成无声 mp4
     writer = imageio_ffmpeg.write_frames(
-        silent, (ow, oh), fps=fps, codec="libx264", macro_block_size=1,
+        str(silent), (ow, oh), fps=fps, codec="libx264", macro_block_size=1,
         output_params=["-pix_fmt", "yuv420p", "-crf", "20", "-preset", "medium", "-movflags", "+faststart"],
         ffmpeg_log_level="error")
     writer.send(None)
@@ -406,28 +422,42 @@ def build(cfg):
     segs = [s for s in cfg["segments"] if s.get("narration")]
     if not segs:
         import shutil
-        shutil.copy(silent, voice_path)
+        shutil.copy(silent, voice_path)  # 无旁白时直接交付无声版
         print(f"[voice] 无旁白，直接复制无声版 -> {voice_path}")
         return
     rate = cfg.get("voice_rate", 2)
     engine = cfg.get("voice_engine", "xiaoxiao")  # xiaoxiao(默认最佳) / neural(Google备选) / sapi(降级机械音)
     ext = ".wav" if engine == "sapi" else ".mp3"
-    audiodir = os.path.join(outdir, "audio")
-    os.makedirs(audiodir, exist_ok=True)
+    # 音频目录：voice.synth_batch 已写回 audio_dir 就直接复用（跨模块零重复合成），
+    # 否则回退到输出目录下的 audio/（单脚本跑法的默认位置）
+    audiodir = Path(cfg["audio_dir"]) if cfg.get("audio_dir") else outdir / "audio"
+    audiodir.mkdir(parents=True, exist_ok=True)
+    # 本期独立前缀（voice.synth_batch 写回 audio_prefix），无则按旧命名兼容
+    prefix = cfg.get("audio_prefix", "")
     inputs, filters, labels = [], [], []
     for i, seg in enumerate(segs):
-        wav = os.path.join(audiodir, f"seg_{i:02d}{ext}")
+        # 候选音频路径：优先带前缀新命名；开了复用时旧无前缀文件作兜底，避免重新在线合成
+        candidates = [seg_audio_path(audiodir, i, prefix, ext)]
+        if prefix:
+            candidates.append(seg_audio_path(audiodir, i, "", ext))
+        wav = candidates[0]   # 默认目标路径：未命中本地时在线合成写这里
+        reused = False        # 是否命中了可复用的本地音频
         # 铁律：语音一旦锁定本地，混音阶段零网络依赖。
-        # voice_reuse_local=true 时若本地音频已存在且非空，直接复用，跳过任何在线 TTS。
-        reuse = cfg.get("voice_reuse_local", False) and os.path.exists(wav) and os.path.getsize(wav) > 2000
-        if reuse:
-            print(f"[voice] seg{i:02d} 复用本地音频 {os.path.getsize(wav)}B，跳过在线TTS")
-        elif engine == "xiaoxiao":
-            tts_xiaoxiao(seg["narration"], wav, rate=cfg.get("voice_xiaoxiao_rate", "+8%"))
-        elif engine == "neural":
-            tts_neural(seg["narration"], wav)
+        # voice_reuse_local=true 时按候选顺序找「存在且非空(>2000B)」的本地音频直接复用。
+        if cfg.get("voice_reuse_local", False):
+            for cand in candidates:
+                if cand.exists() and cand.stat().st_size > 2000:
+                    wav, reused = cand, True
+                    break
+        if reused:
+            print(f"[voice] seg{i:02d} 复用本地音频 {wav.stat().st_size}B {wav.name}，跳过在线TTS")
         else:
-            tts_wav(seg["narration"], wav, rate)
+            if engine == "xiaoxiao":
+                tts_xiaoxiao(seg["narration"], wav, rate=cfg.get("voice_xiaoxiao_rate", "+8%"))
+            elif engine == "neural":
+                tts_neural(seg["narration"], wav)
+            else:
+                tts_wav(seg["narration"], wav, rate)
         dur = media_duration(wav)
         # 段起始时间 = 该段在 SEGS 中的 a
         seg_idx = cfg["segments"].index(seg)
@@ -449,7 +479,7 @@ def build(cfg):
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         print("FFMPEG ERR:", r.stderr[-1500:]); raise SystemExit(1)
-    print(f"[voice] {voice_path} ({os.path.getsize(voice_path)/1024/1024:.2f} MB)")
+    print(f"[voice] {voice_path} ({voice_path.stat().st_size/1024/1024:.2f} MB)")
     print("[done] 交付：", voice_path, "（供本地HTML/视频号）", gif_path, "（供公众号正文）")
 
 
