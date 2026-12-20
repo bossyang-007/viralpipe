@@ -12,6 +12,20 @@ AI 爆文内容生产流水线 Python 库：一条流水线产出「中文步骤
 | `viralpipe.article` | 公众号 HTML 交付：图片 base64 内嵌、代码块深色渲染、结构校验、纯文本版提取、命名规则 |
 | `viralpipe.codeblock` / `viralpipe.carddiagram` / `viralpipe.embed` | 深色代码块 / 多列卡片图 / 图片内嵌（vendored，源自 viral-writing-playbook） |
 
+## 安装
+
+方式一：GitHub 直装（无需 PyPI，推荐国内用户）：
+
+```bash
+pip install git+https://github.com/bossyang-007/viralpipe.git
+```
+
+方式二：PyPI（发布后可用）：
+
+```bash
+pip install viralpipe
+```
+
 ## 快速开始
 
 ```python
