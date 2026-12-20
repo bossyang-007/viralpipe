@@ -11,7 +11,7 @@
 - [x] 阶段 1：库骨架（2026-12-20，commit d20f1af）
 - [x] 阶段 2：功能移植与冒烟测试 + pytest 基础用例（voice/draw/article）（2026-12-20，16 用例全过；pip install -e . 顺带验证通过）
 - [x] 阶段 3（P0-A）：公众号草稿箱直发 `wechat_draft` 模块（2026-12-20，commit 63e46c1；token→封面永久素材→draft/add 三步流水 + publish_draft 一键编排；凭据只走环境变量 WECHAT_APPID/WECHAT_APPSECRET；传输层 _get_json/_post_json/_post_multipart 可 monkeypatch，13 项 mock 测试全过；**2026-12-20 真实凭据实测三步流水全通**：IP 白名单放行 36.21.224.183 后 token/封面素材/草稿箱建稿均成功）
-- [ ] 阶段 4（P0-B）：一稿多尺寸输出（16:9 横版 / 9:16 竖版视频号抖音 / 3:4 小红书）
+- [x] 阶段 4（P0-B）：一稿多尺寸输出（2026-12-20，commit 4d0dd8c：draw 三函数加 size 参数，SIZE_PRESETS 三预设 16:9(1200×675)/9:16(720×1280)/3:4(900×1200) + 自定义 (宽,高) 元组校验；布局自适应——竖版标题折行居中+步骤卡纵向列表垂直居中（避免下半留白）+说明折行最多 2 行、横版行为与历史产物完全兼容；步骤图/避坑图高度内容驱动（预设约束宽度与版式，docstring 已注明）；新增 draw_all_sizes 一份步骤数据三版式一次出 9 张图（文件名自动带 _16x9/_9x16/_3x4 + _cover/_steps/_pitfalls 标签）；CLI draw 加 --size（预设名或 宽x高）；17 项新测试 53 用例全过 + CLI 双格式冒烟 + 竖版成图目视验收）
 - [ ] 阶段 5（P0-C）：LLM 写稿接口 `writer` 模块（OpenAI 兼容可配置，教程类提示词模板内嵌去 AI 化规则，输出结构化 JSON）
 - [x] 阶段 6：打包发布（pip install -e . ✅ + twine 构建/check ✅ + **viralpipe 0.1.0 已发布 PyPI 2026-12-20 实测 pip install viralpipe 成功** + README 三渠道安装段；README 示例图待补）
 - [x] 阶段 7：WorkBuddy 技能包封装（2026-12-20 提前完成——用户指令优先；技能位于 ~/.workbuddy/skills/viralpipe/：SKILL.md + references/pipeline-guide.md + scripts/check_env.py 四项自检全过 + video_config.example.json，突出零 token/零积分/确定性/断点续传四大卖点）
@@ -23,6 +23,7 @@
 - 2026-12-20 首查：SaaS 阵营（壹伴/135/秀米）强模板弱确定性配图、无视频产物；开源阵营 gongzuotai 能直写公众号草稿箱（值得对齐）、text2video 只有视频段、Pixelle-Video 要显卡且停更。我们的 P0 三项即对标补强。
 - 2026-12-20 二查：发现最直接的同类开源项目 **article2media**（threerocks，2026-11 v1.6.0，MIT，Claude Code Skill 形态）——一篇文章产出七种形态（长图/小红书 3:4 卡/公众号排版/AI 配音口播短视频等），21 套主题，交付前自动验收不合格报错。三点值得借鉴：① **交付前自动验收**已成该赛道公认卖点（我们 verify_html 已具备，可扩展到 draw/voice 产物验收）；② **AI 生成标识合规**（成片首帧+元数据+发布声明），国内发布合规加分项，可进 P0-B/P0-C 之后的 backlog；③ 它走 Skill 封装路线验证了阶段 7（WorkBuddy 技能包）方向正确。它依赖 Node 22+Chrome 与 Apple Silicon 做本地配音，我们的 PIL+edge-tts 零 Node 零显卡路线在其弱势环境（Windows 低配机）仍是差异化。
 - 2026-12-20 三查：阿里云开发者社区开源复盘（文章→视频全自动管线：GPT-SoVITS 配音 + Whisper 逐字对齐 + Manim/Stable Diffusion 画面 + FFmpeg 合成）+ article2media 细节补充。三点收获：① **Whisper 逐字字幕对齐**（数字滚动/关键词在念到那个字的瞬间出现）远超我们 ffmpeg amix 的段级粗对齐——**2026-12-20 当日已用更优路线实现**（不引 Whisper）：edge-tts 合成时显式 `boundary="WordBoundary"` 白送字级时间戳，`voice.synth_batch` 落 sidecar `.words.json`，`video` 字幕按真实发音进度显形（标点顺延显形），无 sidecar 自动降级打字机；零模型零显卡零额外依赖，更贴「零成本零依赖」定位。Whisper 只留给非晓晓引擎（neural/sapi）兜底，维持 backlog；② article2media 的工程原则「**让模型做判断，让脚本做测量**」与我们「确定性 PIL 出图」同源，值得写进 README 卖点表述；③ 全开源管线（SoVITS/Whisper/Manim）门槛高环节碎，反衬我们「零配置一条龙」定位的受众价值。
+- 2026-12-20 四查（随阶段 4 运行）：① 自媒体开源工具全景文（10 项目清单）中 **Remotion**（代码生成视频，49.8k Stars）与我们 PIL 逐帧合成同思路但走 React 技术栈——「把视频剪辑变成代码生成」的卖点表述值得借鉴，且反衬我们零 Node 零前端依赖的差异；② article2media 升至 1.6.0：新增**反向管线**（视频→逐字稿→再产出图文，双向闭环）与两条工程细节——「每镜最后一个元素出现后至少留 1.1 秒」的节奏规则、「配音逐句质检自动重做」（错字/截断/削波/音色漂移检测），后两条登记 backlog 可落到 video.py（镜头停留时长参数化）与 voice.py（合成后逐句时长/响度自检）；③ 它的「同一份内容出几版封面」思路与我们刚落地的多尺寸同源——backlog 可加「多配色主题候选」（同一数据 × 黄/蓝/绿主题一次出多版封面供挑选）。
 
 ## 缺陷回流（自我进化：上次产物被人工修正的地方记在这里，本轮修复）
 
@@ -32,11 +33,14 @@
 - 2026-12-20（待修）：`voice.synth_batch` 写出的带前缀段音频（`seg_{prefix}_XX.mp3`）与 `video.build` 的 `voice_reuse_local` 复用文件名（无前缀 `seg_XX.mp3`）不对齐，跨模块跑会重新在线合成一次，待统一命名。
 - 2026-12-20（已修，commit 7eb5791）：上两条已修复——video.py 文件操作全部 pathlib 化（仅保留 os.environ 读字体环境变量，属规范允许的「非文件操作」用途，已加注释说明）；`video.build` 音频路径统一走 `seg_audio_path()` 约定（优先 `seg_<prefix>_XX`、旧无前缀文件兜底复用、`audio_dir` 跨模块直读），新增 4 项单元测试 + 无旁白端到端迷你渲染冒烟，36 用例全过。
 - 2026-12-20 本轮自查：git status 干净，无人工修正遗留；上轮会话遗留的 5 个未推送 commit（技能发布包/专家包/README 直装说明）已在本轮随 push 同步远程。
+- 2026-12-20（阶段 4 轮）自查：git status 干净、无人工修正遗留；上轮登记的两条待修（video.py os 库 / 音频段命名不对齐）已于 commit 7eb5791 修复并验证，ROADMAP 状态一致。本轮新发现的设计取舍（非缺陷，记录备查）：draw 步骤图/避坑图高度改为内容驱动（预设仅约束宽度与版式），首轮测试按「高也锁定预设值」断言而失败，判定内容驱动语义更合理后修正断言并写入 docstring。
 
 ## 备注
 
 - 公众号直发凭据已全部实测打通（2026-12-20）：AppID `wx4f03327e594e30d5`、appsecret 存用户级环境变量（严禁入库硬编码），IP 白名单已放行 36.21.224.183（宽带重拨换 IP 需重加）；真实三步流水实测通过，草稿箱直发能力闭环。
 - 字级字幕对齐已知边界（2026-12-20 用户问「能否完善」当日实现）：sidecar 仅由 `voice.synth_batch` 产出；`video.build` 内联 TTS（不经 voice 模块直接合成）暂不抓时间戳，走打字机降级，待后续把 tts_xiaoxiao 也接 stream 抓词事件；非晓晓引擎（neural/sapi）维持 Whisper 兜底 backlog。
+- 竞品雷达四查新增 backlog（2026-12-20）：video 镜头停留时长参数化（借鉴 article2media「末元素至少留 1.1 秒」）、voice 合成后逐句自检重做（错字/截断/削波）、多配色主题候选封面（同一数据一次出多版）。
+- push 备忘：GitHub（origin）自 2026-12-20 起持续被 TLS 拦截（schannel CRYPT_E_NO_REVOCATION_CHECK），Gitee 主远程每轮正常同步；GitHub 补推待网络环境变化时重试，本地提交均已在 Gitee 落库不丢失。
 
 ## 约定
 
