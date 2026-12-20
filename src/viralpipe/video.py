@@ -1,0 +1,465 @@
+# -*- coding: utf-8 -*-
+"""
+操作演示视频一键生成器（配置驱动，零积分）
+=====================================================
+把「步骤干货文章」配一段服务内容的操作演示视频：
+  PIL 逐帧绘制 → LANCZOS 放大到 1080p → ffmpeg 合成 mp4
+  → 采样导出 GIF（公众号正文可用）→ 神经TTS 中文配音按时间轴混音
+
+语音引擎（配置 voice_engine，按优先级）：
+  xiaoxiao（默认，最佳）→ edge-tts 晓晓 zh-CN-XiaoxiaoNeural，WaveNet 神经女声有真实韵律，rate=+8%
+  neural（备选）        → Google TTS HTTPS 端点，播报腔偏僵硬
+  sapi（末选降级）      → Windows SAPI 机械音，断网时用
+注意：先探活晓晓 WebSocket（时通时断），通了立刻把语音锁定本地；混音阶段零网络依赖。
+
+用法：
+  python build_demo_video.py --config video_config.json
+
+依赖：PIL、imageio_ffmpeg；晓晓需 edge-tts，Google 用标准库 urllib，SAPI 降级需 win32com(pywin32)
+系统字体 msyh.ttc / msyhbd.ttc。关键原则见 references/video-subtitle-voice.md。
+"""
+import argparse
+import json
+import math
+import os
+import platform
+import subprocess
+import wave
+
+import imageio_ffmpeg
+from PIL import Image, ImageDraw, ImageFont
+
+FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+
+
+def _detect_font():
+    """跨平台探测中文字体：优先配置/环境变量，再按平台候选，最后 PIL 默认。"""
+    system = platform.system()
+    candidates = {
+        "Windows": [
+            ("C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/msyhbd.ttc"),
+            ("C:/Windows/Fonts/simhei.ttf", "C:/Windows/Fonts/simhei.ttf"),
+            ("C:/Windows/Fonts/simsun.ttc", "C:/Windows/Fonts/simsun.ttc"),
+        ],
+        "Darwin": [
+            ("/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/PingFang.ttc"),
+            ("/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc"),
+            ("/Library/Fonts/Arial Unicode.ttf", "/Library/Fonts/Arial Unicode.ttf"),
+        ],
+        "Linux": [
+            ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"),
+            ("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc"),
+            ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"),
+        ],
+    }.get(system, [])
+    custom = os.environ.get("VIDEO_CN_FONT")
+    if custom:
+        candidates.insert(0, (custom, custom))
+    for reg, bold in candidates:
+        if os.path.exists(reg):
+            return reg, bold if os.path.exists(bold) else reg
+    return None, None  # None -> ImageFont.load_default()
+
+
+def _load_font(path, size):
+    """字体加载：有路径用 truetype，无路径用 PIL 默认（保证不崩）。"""
+    if path:
+        try:
+            return ImageFont.truetype(path, size)
+        except Exception:
+            pass
+    return ImageFont.load_default()
+
+
+FONT_R, FONT_B = _detect_font()
+
+# 逻辑画布（H 必须偶数，yuv420p 要求）；输出分辨率 LANCZOS 放大
+W, H = 1200, 676
+_fc = {}
+
+
+def font(size, bold=False):
+    key = (size, bold)
+    if key not in _fc:
+        _fc[key] = _load_font(FONT_B if bold else FONT_R, size)
+    return _fc[key]
+
+
+def hexrgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def ease(t):
+    t = max(0.0, min(1.0, t))
+    return t * t * (3 - 2 * t)
+
+
+def type_k(t, a, b, text, delay=0.3, fill=0.72):
+    """打字机字数：段长自适应，delay秒后开始，段长fill比例内打完"""
+    span = max(0.1, (b - a) * fill)
+    return int(max(0, min(len(text), (t - a - delay) / span * len(text))))
+
+
+def text_w(draw, s, f):
+    return draw.textbbox((0, 0), s, font=f)[2]
+
+
+def center_text(draw, y, s, f, fill):
+    draw.text(((W - text_w(draw, s, f)) / 2, y), s, font=f, fill=fill)
+
+
+def wrap_cn(draw, s, f, maxw):
+    lines, cur = [], ""
+    for ch in s:
+        if ch == "\n":
+            lines.append(cur); cur = ""; continue
+        if text_w(draw, cur + ch, f) <= maxw:
+            cur += ch
+        else:
+            lines.append(cur); cur = ch
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def paste_fit(base, img, box):
+    x0, y0, x1, y1 = box
+    bw, bh = x1 - x0, y1 - y0
+    iw, ih = img.size
+    scale = min(bw / iw, bh / ih)
+    rs = img.resize((int(iw * scale), int(ih * scale)), Image.Resampling.LANCZOS)
+    if rs.mode == "RGBA":
+        bg = Image.new("RGB", rs.size, hexrgb("#FFFFFF"))
+        bg.paste(rs, mask=rs.split()[3]); rs = bg
+    base.paste(rs, (x0 + (bw - rs.width) // 2, y0 + (bh - rs.height) // 2))
+
+
+# ---------- 全局状态（由配置注入） ----------
+CFG = None
+C = {}          # 颜色
+IMG = {}        # 图片缓存
+SEGS = []       # [(name, a, b, segcfg)]
+TOTAL = 0.0
+
+
+def init(cfg):
+    global CFG, C, IMG, SEGS, TOTAL
+    CFG = cfg
+    C = cfg.get("colors", {})
+    defaults = {
+        "blue": "#2B6DEB", "blue_d": "#1B4FB8", "orange": "#FF8A3D",
+        "ink": "#1F2733", "gray": "#6B7684", "bg": "#F4F7FC",
+        "white": "#FFFFFF", "card": "#1F2733",
+    }
+    for k, v in defaults.items():
+        C.setdefault(k, v)
+    root = cfg["root"]
+    for key, rel in cfg.get("images", {}).items():
+        IMG[key] = Image.open(os.path.join(root, rel)).convert("RGB")
+    # 时间轴：按每段旁白时长 + 缓冲自动累加
+    t = 0.0
+    SEGS = []
+    for i, seg in enumerate(cfg["segments"]):
+        dur = seg.get("duration")
+        if not dur:
+            dur = seg["narration_sec"] + cfg.get("buffer_sec", 0.8)
+        a = t
+        t = a + dur
+        SEGS.append((f"seg{i}", a, t, seg))
+    TOTAL = t
+
+
+def which_seg(t):
+    for i, (name, a, b, seg) in enumerate(SEGS):
+        if a <= t < b:
+            return i, name, a, b, seg
+    name, a, b, seg = SEGS[-1]
+    return len(SEGS) - 1, name, a, b, seg
+
+
+def chrome(d, progress, seg_label):
+    d.rectangle([0, 0, W, 58], fill=hexrgb(C["white"]))
+    d.rectangle([0, 56, W, 58], fill="#E3EAF6")
+    d.text((30, 13), CFG["header"], font=font(22, True), fill=hexrgb(C["blue_d"]))
+    d.text((W - 210, 17), CFG.get("header_tag", "步骤演示"), font=font(17), fill=hexrgb(C["gray"]))
+    d.rectangle([0, H - 8, W, H], fill="#E3EAF6")
+    d.rectangle([0, H - 8, int(W * progress), H], fill=hexrgb(C["blue"]))
+    for i in range(len(SEGS)):
+        cx = 34 + i * 26
+        cy = H - 26
+        if i == int(seg_label):
+            d.ellipse([cx - 5, cy - 5, cx + 5, cy + 5], fill=hexrgb(C["orange"]))
+        else:
+            d.ellipse([cx - 4, cy - 4, cx + 4, cy + 4], fill="#B9C6DA")
+
+
+def make_bg():
+    im = Image.new("RGB", (W, H), hexrgb(C["bg"]))
+    d = ImageDraw.Draw(im)
+    d.ellipse([W - 260, -120, W + 60, 160], fill="#E8EFFB")
+    d.ellipse([-100, H - 220, 140, H + 40], fill="#EAF1FC")
+    return im
+
+
+def draw_segment(t, a, b, idx, seg):
+    """按段类型绘制一帧。类型：cover / step / image / case / pit / end"""
+    im = make_bg(); d = ImageDraw.Draw(im)
+    chrome(d, t / TOTAL, idx)
+    typ = seg["type"]
+    if typ == "cover":
+        p = ease((t - a) / 0.7)
+        lines = seg.get("lines", [])
+        ys = seg.get("line_y", [120, 186, 276, 330])
+        sizes = seg.get("line_size", [50, 50, 32, 22])
+        bolds = seg.get("line_bold", [True, True, True, False])
+        colors = [C["ink"], C["ink"], C["blue"], C["gray"]]
+        for i, ln in enumerate(lines):
+            d.text((70, ys[i]), ln, font=font(sizes[i], bolds[i]), fill=hexrgb(colors[i]))
+        if seg.get("image"):
+            paste_fit(im, IMG[seg["image"]], (600, 110, 1160, 470))
+        if seg.get("subtitle"):  # 口播字幕区
+            sub = seg["subtitle"]
+            kk = type_k(t, a, b, sub, delay=0.9, fill=0.85)
+            shown = sub[:kk]
+            d.rounded_rectangle([72, 470, 1150, 566], radius=14, fill=hexrgb(C["card"]))
+            for bi in range(5):
+                hh = 7 + 13 * abs(math.sin((t - a) * 5 + bi * 0.9))
+                d.rounded_rectangle([96 + bi * 13, 518 - hh / 2, 102 + bi * 13, 518 + hh / 2],
+                                    radius=3, fill=hexrgb(C["orange"]))
+            d.text((72, 540), "口播", font=font(13), fill="#9FB0C8")
+            for li, ln in enumerate(wrap_cn(d, shown, font(20), 980)[:2]):
+                d.text((180, 480 + li * 32), ln, font=font(20), fill=hexrgb(C["white"]))
+        if p < 1:
+            im = Image.blend(Image.new("RGB", (W, H), hexrgb(C["bg"])), im, p)
+    elif typ == "step":
+        d.text((44, 78), seg["title"], font=font(34, True), fill=hexrgb(C["blue_d"]))
+        card = IMG[seg["image"]].crop(tuple(seg["crop"]))
+        card = card.resize((1040, 180), Image.Resampling.LANCZOS)
+        bw = int(3 + 3 * (0.5 + 0.5 * math.sin((t - a) * 4)))
+        oc = Image.new("RGB", (1040 + 2 * bw, 180 + 2 * bw), hexrgb(C["orange"]))
+        im.paste(oc, (80 - bw, 150 - bw)); im.paste(card, (80, 150))
+        d = ImageDraw.Draw(im)
+        sub = seg.get("subtitle", "")
+        k = type_k(t, a, b, sub, delay=0.3, fill=0.8)
+        for li, ln in enumerate(wrap_cn(d, sub[:k], font(24), 1080)[:3]):
+            d.text((84, 372 + li * 40), ln, font=font(24), fill=hexrgb(C["ink"]))
+        d.text((84, 560), seg.get("tip", ""), font=font(18), fill=hexrgb(C["gray"]))
+        d.text((W - 150, 470), seg.get("badge", ""), font=font(90, True), fill="#DCE6F7")
+    elif typ == "image":
+        d.text((44, 78), seg["title"], font=font(32, True), fill=hexrgb(C["blue_d"]))
+        paste_fit(im, IMG[seg["image"]], tuple(seg.get("box", (50, 140, 1150, 560))))
+    elif typ == "case":
+        d.text((44, 78), seg["title"], font=font(32, True), fill=hexrgb(C["blue_d"]))
+        paste_fit(im, IMG[seg["image"]], (50, 132, 700, 585))
+        d.rounded_rectangle([720, 132, 1160, 585], radius=16, fill=hexrgb(C["card"]))
+        d.text((744, 152), seg.get("cmd_title", "可直接复制的指令"), font=font(20, True), fill=hexrgb(C["orange"]))
+        cmd = seg.get("cmd", "")
+        k = type_k(t, a, b, cmd, delay=0.4, fill=0.85)
+        cnt = 0; yy = 196
+        for ln in wrap_cn(d, cmd, font(18), 390):
+            show = ""
+            for ch in ln:
+                if cnt >= k: break
+                show += ch; cnt += 1
+            d.text((744, yy), show, font=font(18), fill="#E8EDF5")
+            yy += 30
+    elif typ == "pit":
+        d.text((44, 78), seg["title"], font=font(32, True), fill=hexrgb(C["blue_d"]))
+        paste_fit(im, IMG[seg["image"]], (50, 132, 1150, 580))
+        n = seg.get("highlight_count", 3)
+        hi = min(int((t - a) / (b - a) * n), n - 1)
+        hy = 300 + hi * 120
+        d.rounded_rectangle([70, hy - 8, 1120, hy + 92], radius=14, outline=hexrgb(C["orange"]), width=4)
+    elif typ == "end":
+        sub = seg.get("text", "照着做就行")
+        k = type_k(t, a, b, sub, delay=0.2, fill=0.5)
+        center_text(d, 120, sub[:k], font(38, True), hexrgb(C["blue_d"]))
+        if seg.get("image"):
+            paste_fit(im, IMG[seg["image"]], (180, 190, 1020, 560))
+    return im
+
+
+def frame_at(t):
+    idx, name, a, b, seg = which_seg(t)
+    return draw_segment(t, a, b, idx, seg)
+
+
+def tts_xiaoxiao(text, path, retries=3, rate="+8%"):
+    """【首选】edge-tts 晓晓神经语音，微软 WaveNet 女声，有真实韵律。WebSocket 会间歇被重置，务必重试。"""
+    import asyncio, edge_tts, os as _os
+    voice = CFG.get("voice_name", "zh-CN-XiaoxiaoNeural")
+    async def one():
+        last = None
+        for k in range(retries):
+            try:
+                c = edge_tts.Communicate(text, voice, rate=rate)
+                await asyncio.wait_for(c.save(path), timeout=25)
+                if _os.path.getsize(path) > 2000:
+                    return
+                last = "small file"
+            except Exception as e:
+                last = f"{type(e).__name__}: {str(e)[:50]}"
+        raise RuntimeError(f"晓晓TTS失败: {last}")
+    asyncio.run(one())
+
+
+def tts_neural(text, path, retries=3):
+    """【备选】Google 神经 TTS，HTTPS 端点，播报腔偏僵硬；晓晓不通时才用。"""
+    import urllib.request, urllib.parse
+    params = urllib.parse.urlencode({
+        "ie": "UTF-8", "q": text, "tl": "zh-CN", "client": "tw-ob"
+    })
+    req = urllib.request.Request(
+        "https://translate.google.com/translate_tts?" + params,
+        headers={"User-Agent": "Mozilla/5.0"})
+    last = None
+    for _ in range(retries):
+        try:
+            data = urllib.request.urlopen(req, timeout=30).read()
+            if len(data) > 2000:
+                with open(path, "wb") as f:
+                    f.write(data)
+                return
+            last = f"bad payload {len(data)}"
+        except Exception as e:
+            last = f"{type(e).__name__}: {e}"
+    raise RuntimeError(f"神经TTS失败: {last}")
+
+
+def tts_wav(text, path, rate):
+    """【降级】Windows SAPI 机械音，仅断网时用"""
+    import win32com.client as wc
+    sp = wc.Dispatch("SAPI.SPVoice")
+    voices = sp.GetVoices()
+    kw = CFG.get("voice_keyword", "Huihui")
+    for i in range(voices.Count):
+        if kw in voices.Item(i).GetDescription() or "Chinese" in voices.Item(i).GetDescription():
+            sp.Voice = voices.Item(i); break
+    sp.Rate = rate
+    st = wc.Dispatch("SAPI.SpFileStream")
+    st.Open(path, 3, False)
+    sp.AudioOutputStream = st
+    sp.Speak(text, 0)
+    st.Close()
+
+
+def wav_duration(path):
+    with wave.open(path, "rb") as w:
+        return w.getnframes() / float(w.getframerate())
+
+
+def media_duration(path):
+    """通用时长解析：mp3 用 ffmpeg（wave 库读不了 mp3），wav 用 wave"""
+    if path.lower().endswith(".mp3"):
+        import re
+        r = subprocess.run([FFMPEG, "-hide_banner", "-i", path],
+                           capture_output=True, text=True)
+        m = re.search(r"Duration: (\d+):(\d+):(\d+\.\d+)", r.stderr)
+        if not m:
+            raise RuntimeError(f"no duration: {path}")
+        return int(m.group(1))*3600 + int(m.group(2))*60 + float(m.group(3))
+    return wav_duration(path)
+
+
+def build(cfg):
+    init(cfg)
+    root = cfg["root"]
+    outdir = os.path.join(root, cfg.get("output_dir", "videos"))
+    os.makedirs(outdir, exist_ok=True)
+    stem = cfg.get("name", "demo")
+    fps = cfg.get("fps", 24)
+    ow, oh = cfg.get("width", 1920), cfg.get("height", 1080)
+
+    silent = os.path.join(outdir, f"{stem}_silent.mp4")
+    gif_path = os.path.join(outdir, f"{stem}.gif")
+    voice_path = os.path.join(outdir, f"{stem}.mp4")
+
+    # 1) 合成无声 mp4
+    writer = imageio_ffmpeg.write_frames(
+        silent, (ow, oh), fps=fps, codec="libx264", macro_block_size=1,
+        output_params=["-pix_fmt", "yuv420p", "-crf", "20", "-preset", "medium", "-movflags", "+faststart"],
+        ffmpeg_log_level="error")
+    writer.send(None)
+    n = int(TOTAL * fps)
+    print(f"[video] frames={n} duration={TOTAL:.1f}s size={ow}x{oh}")
+    for i in range(n):
+        im = frame_at(i / fps).resize((ow, oh), Image.Resampling.LANCZOS)
+        writer.send(im.tobytes())
+        if i % (fps * 10) == 0:
+            print(f"  {i}/{n}")
+    writer.close()
+    print(f"[video] {silent}")
+
+    # 2) GIF（无声，公众号正文可用）
+    frames = []
+    step = cfg.get("gif_sample_step", 18)
+    for i in range(0, n, step):
+        im = frame_at(i / fps).resize((ow, oh), Image.Resampling.LANCZOS)
+        im = im.resize((560, 315), Image.Resampling.LANCZOS)
+        frames.append(im.convert("P", palette=Image.ADAPTIVE, colors=128))
+    frames[0].save(gif_path, save_all=True, append_images=frames[1:],
+                   duration=int(1000 * step / fps), loop=0, optimize=True, disposal=2)
+    print(f"[gif] {gif_path} frames={len(frames)}")
+
+    # 3) 语音混音（若配置 narration）
+    segs = [s for s in cfg["segments"] if s.get("narration")]
+    if not segs:
+        import shutil
+        shutil.copy(silent, voice_path)
+        print(f"[voice] 无旁白，直接复制无声版 -> {voice_path}")
+        return
+    rate = cfg.get("voice_rate", 2)
+    engine = cfg.get("voice_engine", "xiaoxiao")  # xiaoxiao(默认最佳) / neural(Google备选) / sapi(降级机械音)
+    ext = ".wav" if engine == "sapi" else ".mp3"
+    audiodir = os.path.join(outdir, "audio")
+    os.makedirs(audiodir, exist_ok=True)
+    inputs, filters, labels = [], [], []
+    for i, seg in enumerate(segs):
+        wav = os.path.join(audiodir, f"seg_{i:02d}{ext}")
+        # 铁律：语音一旦锁定本地，混音阶段零网络依赖。
+        # voice_reuse_local=true 时若本地音频已存在且非空，直接复用，跳过任何在线 TTS。
+        reuse = cfg.get("voice_reuse_local", False) and os.path.exists(wav) and os.path.getsize(wav) > 2000
+        if reuse:
+            print(f"[voice] seg{i:02d} 复用本地音频 {os.path.getsize(wav)}B，跳过在线TTS")
+        elif engine == "xiaoxiao":
+            tts_xiaoxiao(seg["narration"], wav, rate=cfg.get("voice_xiaoxiao_rate", "+8%"))
+        elif engine == "neural":
+            tts_neural(seg["narration"], wav)
+        else:
+            tts_wav(seg["narration"], wav, rate)
+        dur = media_duration(wav)
+        # 段起始时间 = 该段在 SEGS 中的 a
+        seg_idx = cfg["segments"].index(seg)
+        start = SEGS[seg_idx][1]
+        budget = SEGS[seg_idx][2] - start
+        flag = "OK" if dur <= budget + 0.4 else "LONG!"
+        print(f"[voice] seg{i:02d} start={start:.1f}s dur={dur:.2f}s budget={budget:.1f} {flag}")
+        inputs += ["-i", wav]
+        ms = int(start * 1000)
+        filters.append(f"[{i}:a]adelay={ms}|{ms}[a{i}]")
+        labels.append(f"[a{i}]")
+    vid_idx = len(segs)
+    mix = "".join(labels) + f"amix=inputs={len(labels)}:duration=longest:normalize=0[voice]"
+    cmd = [FFMPEG, "-y"] + inputs + ["-i", silent]
+    cmd += ["-filter_complex", ";".join(filters) + ";" + mix]
+    cmd += ["-map", f"{vid_idx}:v", "-map", "[voice]",
+            "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+            "-shortest", "-movflags", "+faststart", voice_path]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("FFMPEG ERR:", r.stderr[-1500:]); raise SystemExit(1)
+    print(f"[voice] {voice_path} ({os.path.getsize(voice_path)/1024/1024:.2f} MB)")
+    print("[done] 交付：", voice_path, "（供本地HTML/视频号）", gif_path, "（供公众号正文）")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", required=True, help="视频配置 JSON 路径")
+    args = ap.parse_args()
+    with open(args.config, encoding="utf-8") as f:
+        build(json.load(f))
+
+
+if __name__ == "__main__":
+    main()

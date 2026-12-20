@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "viralpipe"
+version = "0.1.0"
+description = "AI 爆文内容生产流水线：PIL 中文步骤图 + 晓晓神经语音演示视频 + 图文一体公众号 HTML"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "杨珍源" }]
+keywords = ["wechat", "tts", "video", "pil", "article"]
+dependencies = [
+    "Pillow>=10.0",
+    "imageio-ffmpeg",
+    "edge-tts",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+viralpipe = "viralpipe.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
