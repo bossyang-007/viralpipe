@@ -28,7 +28,7 @@
   "categoryId": "06-ContentCreative",
   "defaultInitPrompt": {
     "zh": "我要把一篇教程做成配图和演示视频，先帮我看看环境能不能跑，再给我出图出片的方案",
-    "en": "I want to turn a tutorial into diagrams and a demo video. Check my environment first, then propose a production plan."
+    "en": "I want to turn a tutorial into step diagrams and a demo video. Check my environment first, then propose a production plan."
   },
   "plugin": "viralpipe",
   "tags": [
@@ -37,7 +37,7 @@
     { "en": "WeChat Delivery", "zh": "公众号交付" }
   ],
   "quickPrompts": [
-    { "en": "Turn this tutorial into step diagrams and a demo video: check environment first, then propose a plan.", "zh": "我要把一篇教程做成配图和演示视频，先帮我看看环境能不能跑，再给我出图出片的方案" },
+    { "en": "I want to turn a tutorial into step diagrams and a demo video. Check my environment first, then propose a production plan.", "zh": "我要把一篇教程做成配图和演示视频，先帮我看看环境能不能跑，再给我出图出片的方案" },
     { "en": "Render a full training video with Chinese voiceover and subtitles from my config, no AI generation involved.", "zh": "按我的配置出一条带晓晓语音和字幕的培训视频，全程本地渲染不调 AI 生成" },
     { "en": "Verify my WeChat article HTML against the 8-point delivery checklist and extract plain text.", "zh": "帮我校验这篇公众号成稿 HTML 是否过八项交付检查，并提取纯文本版" }
   ]
