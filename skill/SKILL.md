@@ -1,5 +1,10 @@
 ---
 name: viralpipe
+version: 0.1.0
+display_name: 教程视频生产流水线
+display_name_en: ViralPipe
+description_zh: "教程类干货内容的确定性生产流水线：PIL 中文步骤图（封面/步骤分解/避坑卡）、断点续传晓晓语音演示视频一键出片、公众号 HTML 结构校验与纯文本提取。零 token、零积分、全本地运行，结果确定性可复现。触发词：教程配图、步骤图、避坑卡、演示视频、培训视频、出片、公众号校验、viralpipe。"
+description_en: "Deterministic production pipeline for tutorial-style content: PIL Chinese step diagrams (cover/steps/pitfalls), resumable Xiaoxiao TTS demo video rendering, and WeChat article HTML verification. Zero token, zero credit, fully local, deterministic output."
 description: "教程类干货内容的确定性生产流水线：PIL 中文步骤图（封面/步骤分解/避坑卡）、断点续传晓晓语音演示视频出片、公众号 HTML 结构校验与纯文本提取。零 token、零积分、全本地、结果确定性可复现。触发词：教程配图、步骤图、避坑卡、演示视频、培训视频、出片、公众号校验、一稿多形态、viralpipe。"
 ---
 
