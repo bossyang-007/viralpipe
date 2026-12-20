@@ -1,0 +1,44 @@
+{
+  "name": "viralpipe",
+  "version": "1.0.0",
+  "description": "Deterministic tutorial-content production pipeline expert: PIL step diagrams, resumable TTS demo videos, WeChat HTML verification. Zero token, zero credit, fully local.",
+  "author": {
+    "name": "yangzhenyuan",
+    "email": "yangzhenyuan@local"
+  },
+  "agents": ["./agents/viralpipe.md"],
+  "skills": ["./skills/viralpipe"],
+
+  "expertType": "agent",
+  "agentName": "viralpipe",
+
+  "displayName": {
+    "en": "ViralPipe",
+    "zh": "教程视频生产流水线"
+  },
+  "profession": {
+    "en": "Tutorial Content Production Engineer",
+    "zh": "教程内容生产工程师"
+  },
+  "displayDescription": {
+    "en": "Deterministic tutorial-content production: PIL Chinese step diagrams, resumable Xiaoxiao-TTS demo videos, WeChat article HTML verification. Zero token, zero credit, fully local, reproducible output.",
+    "zh": "教程干货确定性生产：中文步骤图、语音演示视频一键出片、公众号交付校验，零token零积分全本地"
+  },
+  "avatar": "avatars/expert.png",
+  "categoryId": "06-ContentCreative",
+  "defaultInitPrompt": {
+    "zh": "我要把一篇教程做成配图和演示视频，先帮我看看环境能不能跑，再给我出图出片的方案",
+    "en": "I want to turn a tutorial into diagrams and a demo video. Check my environment first, then propose a production plan."
+  },
+  "plugin": "viralpipe",
+  "tags": [
+    { "en": "Step Diagrams", "zh": "教程配图" },
+    { "en": "Training Video", "zh": "培训视频" },
+    { "en": "WeChat Delivery", "zh": "公众号交付" }
+  ],
+  "quickPrompts": [
+    { "en": "Turn this tutorial into step diagrams and a demo video: check environment first, then propose a plan.", "zh": "我要把一篇教程做成配图和演示视频，先帮我看看环境能不能跑，再给我出图出片的方案" },
+    { "en": "Render a full training video with Chinese voiceover and subtitles from my config, no AI generation involved.", "zh": "按我的配置出一条带晓晓语音和字幕的培训视频，全程本地渲染不调 AI 生成" },
+    { "en": "Verify my WeChat article HTML against the 8-point delivery checklist and extract plain text.", "zh": "帮我校验这篇公众号成稿 HTML 是否过八项交付检查，并提取纯文本版" }
+  ]
+}
