@@ -1,11 +1,15 @@
 # -*- coding: utf-8 -*-
-"""晓晓神经语音模块：探活 + 断点续传批量合成 + 实测时长反推。
+"""晓晓神经语音模块：探活 + 断点续传批量合成 + 实测时长反推 + 字级时间戳。
 
 踩坑经验（来自爆文工厂实战）：
 - 晓晓 WebSocket 时通时断，须用 18 秒短超时探活，勿一次失败判永久不通；
 - 合成失败会留 0 字节空文件，断点续传按「文件大小>2000B」判成功而非文件存在；
 - 失败段先删除空文件再重试，8 轮 x 每段 5 次 x 22s 超时可扛住时通时断；
-- 音频段文件名必须带本期独立前缀，防止并行场次互相覆盖旁白。
+- 音频段文件名必须带本期独立前缀，防止并行场次互相覆盖旁白；
+- edge-tts 7.x 默认 boundary="SentenceBoundary"，必须显式传 boundary="WordBoundary"
+  才吐字级时间戳（2026-12-20 实测：中文按词吐事件，秒级 offset，标点不单独吐但可顺延）；
+- 字级时间戳写进 <段名>.words.json（sidecar），video.py 字幕按真实发音进度显形，
+  取代按段长等比例的打字机粗对齐——这是合成时"白送"的对齐，零模型零显卡零额外依赖。
 """
 import asyncio
 import json
@@ -58,25 +62,41 @@ async def probe_xiaoxiao(out_dir: Path | str = "videos/audio") -> bool:
         return False
 
 
-async def _synth_one(text: str, path: Path, tries: int = 5) -> None:
-    """单段合成：5 次重试，22s 超时，失败删空文件。
+async def _synth_one(text: str, path: Path, tries: int = 5):
+    """单段合成：5 次重试，22s 超时，失败删空文件；顺路抓字级时间戳。
 
     :param text: 本段旁白文本
     :param path: 目标 mp3 路径（含独立前缀）
     :param tries: 单段最大重试次数
+    :return: 字级时间戳列表 [{"t": 秒, "text": 词}, ...]；抓不到时返回空列表
     """
     import edge_tts
 
     last_err = None
     for k in range(tries):
+        buf = []   # 音频字节缓冲（list 便于内层闭包追加，最后 join）
+        words = []  # 字级时间戳缓冲：WordBoundary 事件按序收集
         try:
-            # 22 秒超时：超过即认为本次连接挂起，放弃本次
-            c = edge_tts.Communicate(text, VOICE, rate=RATE)
-            await asyncio.wait_for(c.save(str(path)), timeout=22)
-            if path.stat().st_size > MIN_BYTES:
-                return  # 成功：文件大小达标
+            # boundary 必须显式 WordBoundary（7.x 默认 SentenceBoundary 不吐字级事件）
+            c = edge_tts.Communicate(text, VOICE, rate=RATE, boundary="WordBoundary")
+
+            async def _run():
+                # 流式收包：audio 块拼音频，WordBoundary 块记时间戳（offset 单位 100ns）
+                async for ch in c.stream():
+                    if ch["type"] == "audio":
+                        buf.append(ch["data"])
+                    elif ch["type"] == "WordBoundary":
+                        words.append({"t": round(ch["offset"] / 1e7, 3),
+                                      "text": ch["text"]})
+
+            await asyncio.wait_for(_run(), timeout=22)
+            if len(b"".join(buf)) > MIN_BYTES:
+                path.write_bytes(b"".join(buf))  # 合成即落盘（与 save() 等价的产物）
+                return words  # 成功：连同字级时间戳一起交回
+            last_err = "small file"
         except Exception as e:  # 记录最后一次错误，供最终报错
             last_err = e
+        words = []  # 本轮失败：时间戳作废，重试重来
         # 失败清理：删除空文件/半截文件，保证下轮续传重新合成
         if path.exists() and path.stat().st_size <= MIN_BYTES:
             path.unlink()
@@ -112,6 +132,7 @@ async def _synth_batch(cfg_path: Path, prefix: str) -> None:
             todo.append((i, p))
 
     # 最多 8 轮：每轮把失败段重新入队，扛住时通时断
+    words_map = {}  # 段序号 -> 字级时间戳列表（本轮新合成的段落才有）
     for rnd in range(1, 9):
         if not todo:
             break
@@ -119,8 +140,9 @@ async def _synth_batch(cfg_path: Path, prefix: str) -> None:
         failed = []
         for i, p in todo:
             try:
-                await _synth_one(segs[i]["narration"], p)
-                log.info("seg_%s_%02d OK %dB", prefix, i, p.stat().st_size)
+                w = await _synth_one(segs[i]["narration"], p)
+                words_map[i] = w  # 记下字级时间戳，全部成功后统一写 sidecar
+                log.info("seg_%s_%02d OK %dB words=%d", prefix, i, p.stat().st_size, len(w))
             except Exception as e:
                 log.error("seg_%s_%02d FAIL: %s", prefix, i, e)
                 failed.append((i, p))
@@ -128,6 +150,18 @@ async def _synth_batch(cfg_path: Path, prefix: str) -> None:
 
     if todo:
         raise SystemExit("仍有段落未合成成功，中止")
+
+    # 字级时间戳 sidecar：写 <段名>.words.json，video.py 字幕逐字对齐用
+    # 续传跳过的旧段不补（其 sidecar 若之前已写过仍在，没有就降级打字机）
+    for i, w in words_map.items():
+        if not w:
+            continue  # 抓不到时间戳的段不写空文件，让 video 走降级
+        side = audio_dir / f"seg_{prefix}_{i:02d}.words.json"
+        side.write_text(
+            json.dumps({"text": segs[i]["narration"], "words": w}, ensure_ascii=False),
+            encoding="utf-8")
+    if words_map:
+        log.info("字级时间戳 sidecar 已写 %d 段", len(words_map))
 
     # 全部成功：实测时长 + 0.8s 缓冲反推 duration 写回配置，绝不加速语音迁就动画
     durs = []

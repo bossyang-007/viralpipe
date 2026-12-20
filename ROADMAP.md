@@ -22,7 +22,7 @@
 
 - 2026-12-20 首查：SaaS 阵营（壹伴/135/秀米）强模板弱确定性配图、无视频产物；开源阵营 gongzuotai 能直写公众号草稿箱（值得对齐）、text2video 只有视频段、Pixelle-Video 要显卡且停更。我们的 P0 三项即对标补强。
 - 2026-12-20 二查：发现最直接的同类开源项目 **article2media**（threerocks，2026-11 v1.6.0，MIT，Claude Code Skill 形态）——一篇文章产出七种形态（长图/小红书 3:4 卡/公众号排版/AI 配音口播短视频等），21 套主题，交付前自动验收不合格报错。三点值得借鉴：① **交付前自动验收**已成该赛道公认卖点（我们 verify_html 已具备，可扩展到 draw/voice 产物验收）；② **AI 生成标识合规**（成片首帧+元数据+发布声明），国内发布合规加分项，可进 P0-B/P0-C 之后的 backlog；③ 它走 Skill 封装路线验证了阶段 7（WorkBuddy 技能包）方向正确。它依赖 Node 22+Chrome 与 Apple Silicon 做本地配音，我们的 PIL+edge-tts 零 Node 零显卡路线在其弱势环境（Windows 低配机）仍是差异化。
-- 2026-12-20 三查：阿里云开发者社区开源复盘（文章→视频全自动管线：GPT-SoVITS 配音 + Whisper 逐字对齐 + Manim/Stable Diffusion 画面 + FFmpeg 合成）+ article2media 细节补充。三点收获：① **Whisper 逐字字幕对齐**（数字滚动/关键词在念到那个字的瞬间出现）远超我们 ffmpeg amix 的段级粗对齐——登记 backlog，voice 产物验收可先做「时长断言」轻量版；② article2media 的工程原则「**让模型做判断，让脚本做测量**」与我们「确定性 PIL 出图」同源，值得写进 README 卖点表述；③ 全开源管线（SoVITS/Whisper/Manim）门槛高环节碎，反衬我们「零配置一条龙」定位的受众价值。
+- 2026-12-20 三查：阿里云开发者社区开源复盘（文章→视频全自动管线：GPT-SoVITS 配音 + Whisper 逐字对齐 + Manim/Stable Diffusion 画面 + FFmpeg 合成）+ article2media 细节补充。三点收获：① **Whisper 逐字字幕对齐**（数字滚动/关键词在念到那个字的瞬间出现）远超我们 ffmpeg amix 的段级粗对齐——**2026-12-20 当日已用更优路线实现**（不引 Whisper）：edge-tts 合成时显式 `boundary="WordBoundary"` 白送字级时间戳，`voice.synth_batch` 落 sidecar `.words.json`，`video` 字幕按真实发音进度显形（标点顺延显形），无 sidecar 自动降级打字机；零模型零显卡零额外依赖，更贴「零成本零依赖」定位。Whisper 只留给非晓晓引擎（neural/sapi）兜底，维持 backlog；② article2media 的工程原则「**让模型做判断，让脚本做测量**」与我们「确定性 PIL 出图」同源，值得写进 README 卖点表述；③ 全开源管线（SoVITS/Whisper/Manim）门槛高环节碎，反衬我们「零配置一条龙」定位的受众价值。
 
 ## 缺陷回流（自我进化：上次产物被人工修正的地方记在这里，本轮修复）
 
@@ -36,6 +36,7 @@
 ## 备注
 
 - 公众号直发凭据已全部实测打通（2026-12-20）：AppID `wx4f03327e594e30d5`、appsecret 存用户级环境变量（严禁入库硬编码），IP 白名单已放行 36.21.224.183（宽带重拨换 IP 需重加）；真实三步流水实测通过，草稿箱直发能力闭环。
+- 字级字幕对齐已知边界（2026-12-20 用户问「能否完善」当日实现）：sidecar 仅由 `voice.synth_batch` 产出；`video.build` 内联 TTS（不经 voice 模块直接合成）暂不抓时间戳，走打字机降级，待后续把 tts_xiaoxiao 也接 stream 抓词事件；非晓晓引擎（neural/sapi）维持 Whisper 兜底 backlog。
 
 ## 约定
 

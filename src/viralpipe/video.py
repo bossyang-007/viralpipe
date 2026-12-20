@@ -158,6 +158,18 @@ def init(cfg):
     root = cfg["root"]
     for key, rel in cfg.get("images", {}).items():
         IMG[key] = Image.open(Path(cfg["root"]) / rel).convert("RGB")  # pathlib 拼路径
+    # 字级时间戳注入：voice.synth_batch 产出的 .words.json 有则挂到段落上，
+    # 字幕按真实发音进度显形；没有（旧产物/单脚本内联合成）就保持打字机降级
+    _audiodir = (Path(cfg["audio_dir"]) if cfg.get("audio_dir")
+                 else Path(cfg["root"]) / cfg.get("output_dir", "videos") / "audio")
+    _prefix = cfg.get("audio_prefix", "")
+    _ni = 0  # 有旁白段落的过滤下标（与 voice.synth_batch 的编号规则一致）
+    for seg in cfg["segments"]:
+        if seg.get("narration"):
+            wt = load_word_times(_audiodir, _ni, _prefix)
+            if wt:
+                seg["_word_times"] = wt  # 内部键：下划线开头，写回配置时无副作用
+            _ni += 1
     # 时间轴：按每段旁白时长 + 缓冲自动累加
     t = 0.0
     SEGS = []
@@ -221,7 +233,9 @@ def draw_segment(t, a, b, idx, seg):
             paste_fit(im, IMG[seg["image"]], (600, 110, 1160, 470))
         if seg.get("subtitle"):  # 口播字幕区
             sub = seg["subtitle"]
-            kk = type_k(t, a, b, sub, delay=0.9, fill=0.85)
+            wt = seg.get("_word_times")  # 字级时间戳：有则按真实发音进度显形
+            kk = (subtitle_k(wt, sub, t - a) if wt
+                  else type_k(t, a, b, sub, delay=0.9, fill=0.85))
             shown = sub[:kk]
             d.rounded_rectangle([72, 470, 1150, 566], radius=14, fill=hexrgb(C["card"]))
             for bi in range(5):
@@ -242,7 +256,9 @@ def draw_segment(t, a, b, idx, seg):
         im.paste(oc, (80 - bw, 150 - bw)); im.paste(card, (80, 150))
         d = ImageDraw.Draw(im)
         sub = seg.get("subtitle", "")
-        k = type_k(t, a, b, sub, delay=0.3, fill=0.8)
+        wt = seg.get("_word_times")  # 字级时间戳：有则按真实发音进度显形
+        k = (subtitle_k(wt, sub, t - a) if wt
+             else type_k(t, a, b, sub, delay=0.3, fill=0.8))
         for li, ln in enumerate(wrap_cn(d, sub[:k], font(24), 1080)[:3]):
             d.text((84, 372 + li * 40), ln, font=font(24), fill=hexrgb(C["ink"]))
         d.text((84, 560), seg.get("tip", ""), font=font(18), fill=hexrgb(C["gray"]))
@@ -348,6 +364,44 @@ def tts_wav(text, path, rate):
 def wav_duration(path):
     with wave.open(path, "rb") as w:
         return w.getnframes() / float(w.getframerate())
+
+
+def load_word_times(audiodir, index, prefix=""):
+    """读取段音频旁的字级时间戳 sidecar（voice.synth_batch 产出的 .words.json）。
+
+    :param audiodir: 音频目录
+    :param index: 有旁白段落的过滤下标（与 voice.synth_batch 一致）
+    :param prefix: 本期独立前缀
+    :return: [{"t": 秒, "text": 词}, ...]；文件缺失/损坏返回 None（调用方降级打字机）
+    """
+    p = seg_audio_path(audiodir, index, prefix).with_suffix(".words.json")
+    if not p.exists():
+        return None  # 旧产物没 sidecar：正常降级
+    try:
+        return json.loads(p.read_text(encoding="utf-8")).get("words") or None
+    except Exception:
+        return None  # 损坏文件按无时间戳处理，绝不因辅助文件崩掉出片
+
+
+def subtitle_k(word_times, subtitle, elapsed):
+    """字级对齐进度：返回已念到的字符数（标点顺延到下一个词开口时显形）。
+
+    :param word_times: 字级时间戳列表 [{"t": 秒, "text": 词}, ...]（须按时间升序）
+    :param subtitle: 字幕全文（=旁白原文，含标点）
+    :param elapsed: 本段内已播放秒数
+    :return: 应显示的字符数（0..len(subtitle)，绝不越界）
+    """
+    pos = 0  # 上一个匹配词在字幕中的结束位置（顺序匹配，防重复命中）
+    k = 0    # 已显示字符数
+    for w in word_times:
+        if w.get("t", 0) > elapsed:
+            break  # 还没念到的词停止累计
+        idx = subtitle.find(w.get("text", ""), pos)
+        if idx < 0:
+            continue  # 时间戳文字对不上字幕（罕见）就跳过该词，不阻塞
+        pos = idx + len(w["text"])
+        k = pos  # 该词开口后，连带它前面的标点一起显形
+    return k
 
 
 def seg_audio_path(audiodir, index, prefix="", ext=".mp3"):
