@@ -26,7 +26,7 @@ pip install git+https://gitee.com/yang-xiao000cc/viralpipe.git
 pip install git+https://github.com/bossyang-007/viralpipe.git
 ```
 
-方式三：PyPI（发布后可用）：
+方式三：PyPI（已发布，最简单）：
 
 ```bash
 pip install viralpipe
