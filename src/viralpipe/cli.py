@@ -39,7 +39,16 @@ def _cmd_draw(args: argparse.Namespace) -> int:
     if not steps:
         log.error("未提供任何步骤")
         return 2
-    out = draw_steps(steps, args.out)
+    # 尺寸参数：预设名直接透传；"宽x高" 形式转成元组交给 _resolve_size 校验
+    size_arg = args.size
+    if ":" not in size_arg and "x" in size_arg.lower():
+        try:
+            pw, ph = size_arg.lower().split("x", 1)
+            size_arg = (int(pw), int(ph))  # 如 720x1280 → (720, 1280)
+        except ValueError:
+            log.error("尺寸格式错误（应为 16:9/9:16/3:4 或 宽x高）: %s", args.size)
+            return 2
+    out = draw_steps(steps, args.out, size=size_arg)
     log.info("OK %s", out)
     return 0
 
@@ -81,6 +90,8 @@ def main(argv: list[str] | None = None) -> int:
     p_draw.add_argument("--steps", required=True,
                         help="步骤串，| 分隔，每段 标题::说明")
     p_draw.add_argument("--out", required=True, help="输出 PNG 路径")
+    p_draw.add_argument("--size", default="16:9",
+                        help='尺寸预设 16:9/9:16/3:4 或 宽x高（如 720x1280），默认 16:9')
     p_draw.set_defaults(func=_cmd_draw)
 
     # verify：HTML 结构校验
