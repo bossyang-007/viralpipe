@@ -157,8 +157,67 @@ def _cmd_voice_clone(args: argparse.Namespace) -> int:
     return 2
 
 
+def _load_manifest_spec(args: argparse.Namespace) -> dict:
+    """manifest-render 用：从 --spec JSON 文件读取并归一化出图 spec。
+
+    spec 文件格式（UTF-8 JSON）：
+    {"cover_title":..., "cover_subtitle":..., "cover_steps":[...],
+     "steps":[[标题,说明],...], "pitfalls":[...], "themes":[...], "sizes":[...]}
+    :return: 归一化后的 spec dict
+    """
+    from viralpipe.manifest import normalize_spec  # 延迟导入
+
+    p = Path(args.spec)
+    # 读文件失败 / 非法 JSON 都归 OSError/ValueError，统一在这里报错不裸抛
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValueError(f"spec 文件读取/解析失败: {p} ({e})") from e
+    # 必填字段缺失直接报错，避免静默出半张图
+    for key in ("cover_title", "cover_subtitle", "cover_steps", "steps", "pitfalls"):
+        if key not in raw:
+            raise ValueError(f"spec 缺必填字段: {key}")
+    return normalize_spec(raw["cover_title"], raw["cover_subtitle"], raw["cover_steps"],
+                          raw["steps"], raw["pitfalls"],
+                          themes=raw.get("themes"), sizes=raw.get("sizes"))
+
+
+def _cmd_manifest_render(args: argparse.Namespace) -> int:
+    """manifest-render：按 spec 出图并落 manifest.json（确定性可证伪 render 侧）。"""
+    try:
+        spec = _load_manifest_spec(args)  # 读并归一化 spec
+    except ValueError as e:
+        log.error("出图参数错误: %s", e)
+        return 2
+    from viralpipe.manifest import render_tracked  # 延迟导入
+    # name 缺省按「标题-时间」规则命名（产物命名规范），保证不覆盖历史产物
+    name = args.name
+    if not name:
+        from viralpipe.article import gen_filename
+        name = gen_filename(spec["cover_title"])
+    try:
+        mp = render_tracked(spec, args.out, name)
+    except (ValueError, OSError, RuntimeError) as e:
+        log.error("出图失败: %s", e)
+        return 1
+    log.info("OK manifest=%s（spec 已固化，可用 manifest-verify 校验/重渲）", mp)
+    return 0
+
+
+def _cmd_manifest_verify(args: argparse.Namespace) -> int:
+    """manifest-verify：校验产物完好性，--rerender 时逐张重渲比对 sha256。"""
+    from viralpipe.manifest import verify  # 延迟导入
+    checks = verify(args.manifest, rerender=args.rerender)
+    # 逐项打印，便于定位到底哪项失败（文件缺失/hash 不符/环境变了/重渲不一致）
+    for name, ok in checks.items():
+        log.info("  %s: %s", name,
+                 "SKIP" if ok is None else ("OK" if ok else "FAIL"))
+    # 总开关决定退出码：0=可通过，1=校验失败
+    return 0 if checks.get("all_ok") else 1
+
+
 def main(argv: list[str] | None = None) -> int:
-    """命令行主入口：argparse 三子命令分发。
+    """命令行主入口：argparse 多子命令分发。
 
     :param argv: 参数列表；None 时取 sys.argv[1:]
     :return: 进程退出码
@@ -209,6 +268,21 @@ def main(argv: list[str] | None = None) -> int:
     p_vc.add_argument("--config", default="video_config.json", help="batch 用：视频配置 JSON 路径")
     p_vc.add_argument("--prefix", default="vp", help="batch 用：音频段前缀")
     p_vc.set_defaults(func=_cmd_voice_clone)
+
+    # manifest-render：按 spec 出图并固化 manifest（确定性可证伪 render 侧）
+    p_mr = sub.add_parser("manifest-render", help="按 spec JSON 出图并落 manifest.json")
+    p_mr.add_argument("--spec", required=True, help="输入 spec JSON 文件路径（UTF-8）")
+    p_mr.add_argument("--out", required=True, help="输出目录（图 + manifest.json）")
+    p_mr.add_argument("--name", default=None,
+                      help="产物基名（缺省按标题-时间规则命名，不覆盖历史产物）")
+    p_mr.set_defaults(func=_cmd_manifest_render)
+
+    # manifest-verify：校验产物，--rerender 重渲逐张比对 sha256（证伪核心）
+    p_mv = sub.add_parser("manifest-verify", help="校验 manifest，--rerender 重渲比对证明确定性")
+    p_mv.add_argument("manifest", help="manifest.json 路径")
+    p_mv.add_argument("--rerender", action="store_true",
+                      help="用 spec 在临时目录重渲，逐张比对 sha256（确定性硬证据）")
+    p_mv.set_defaults(func=_cmd_manifest_verify)
 
     args = p.parse_args(argv)
     return args.func(args)

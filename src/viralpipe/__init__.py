@@ -8,10 +8,14 @@
 # 版本升级 0.2.0 → 0.2.1：voice.synth_text 单段合成接口（桌面软件语音引擎双选项）
 # 版本升级 0.2.1 → 0.3.0：voice_profile 可管理音色库 + quick_video 选音色出片
 # 版本升级 0.3.0 → 0.4.0：多配色主题候选封面（THEME_PRESETS 五套 + draw_all_themes）
-__version__ = "0.4.0"
+# 版本升级 0.4.0 → 0.5.0：确定性可证伪 manifest（render_tracked + verify --rerender）
+__version__ = "0.5.0"
 
 # 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
-from . import article, draw, voice, voice_clone, voice_profile, writer  # noqa: F401
+from . import article, draw, manifest, voice, voice_clone, voice_profile, writer  # noqa: F401
 
 # 多配色主题候选封面（backlog 落地）：常用入口一层可达
 from .draw import THEME_ORDER, THEME_PRESETS, draw_all_themes, resolve_theme  # noqa: F401
+
+# 确定性可证伪（阶段11）：常用入口一层可达
+from .manifest import normalize_spec, render_tracked, verify  # noqa: F401
