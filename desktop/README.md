@@ -27,6 +27,10 @@ python desktop/main.py
 
 ## 打包 exe（M2 待实测）
 
+> 2026-12-21 实测障碍：本机 Python 3.13.14 下 PyInstaller 装不上——pypi.org 被 TLS 拦截读超时，
+> 清华镜像 `from versions: none`（无适配 3.13 的包）。exe 打包暂缓，开发态可直接跑 Python 启动。
+> 待环境就绪（换 Python 3.11/3.12 或网络恢复）后再执行下列命令。
+
 ```bash
 pip install pyinstaller
 python -m PyInstaller desktop/main.spec --noconfirm
