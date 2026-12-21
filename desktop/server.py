@@ -155,20 +155,36 @@ class Handler(BaseHTTPRequestHandler):
         return {"ok": True, "checks": result}
 
     def _api_voice_synth(self, body: dict) -> dict:
-        """老杨音色合成：文本 → wav。"""
-        from viralpipe.voice_clone import synth  # 延迟导入
+        """语音合成：按引擎选晓晓（联网零配置）或老杨（本地需自检）。
+
+        :param body.engine: "xiaoxiao"（默认）/ "laoyang"
+        """
+        # 文本校验（两引擎共用）
         text = str(body.get("text", "")).strip()
         if not text:
             return {"ok": False, "error": "文本不能为空"}
-        frames = int(body.get("max_frames", 1000))
-        # 输出路径
+        # 引擎：默认晓晓，老杨需模型外置且自检通过
+        engine = str(body.get("engine", "xiaoxiao")).strip()
+        if engine not in ("xiaoxiao", "laoyang"):
+            return {"ok": False, "error": f"未知语音引擎：{engine}"}
+        # 输出路径（时间戳命名，避开只读 exe 目录）
         OUT_DIR.mkdir(parents=True, exist_ok=True)
         from datetime import datetime
         stamp = datetime.now().strftime("%Y%m%d-%H%M")
-        out = OUT_DIR / f"老杨音色-{stamp}.wav"
-        synth(text, out, max_frames=frames)
-        log.info("老杨音色合成成功：%s", out)
-        return {"ok": True, "file": str(out), "text_len": len(text)}
+        if engine == "laoyang":
+            # 老杨：本地克隆，模型外置不打包；输出 wav
+            from viralpipe.voice_clone import synth  # 延迟导入
+            frames = int(body.get("max_frames", 1000))
+            out = OUT_DIR / f"老杨音色-{stamp}.wav"
+            synth(text, out, max_frames=frames)
+            log.info("老杨音色合成成功：%s", out)
+        else:
+            # 晓晓：edge-tts 联网神经语音，默认零配置；输出 mp3
+            from viralpipe.voice import synth_text  # 延迟导入
+            out = OUT_DIR / f"晓晓音色-{stamp}.mp3"
+            synth_text(text, out)
+            log.info("晓晓音色合成成功：%s", out)
+        return {"ok": True, "engine": engine, "file": str(out), "text_len": len(text)}
 
 
 def serve(host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) -> None:

@@ -74,15 +74,23 @@ small { color: #718096; }
   <div class="notice">只克隆本人声音或持书面授权样本。模型与参考音频走环境变量配置，不打包进软件。</div>
 </section>
 
-<!-- 功能三：老杨音色合成 -->
+<!-- 功能三：语音合成试听（晓晓 / 老杨 两个可选项） -->
 <section class="card">
-  <h2>③ 老杨音色 · 合成试听</h2>
+  <h2>③ 语音合成试听</h2>
+  <label>语音引擎</label>
+  <select id="voiceEngine" onchange="onEngineChange()">
+    <option value="xiaoxiao">晓晓（微软神经女声 · 默认 · 联网零配置）</option>
+    <option value="laoyang">老杨（克隆本人声音 · 本地 · 需先自检）</option>
+  </select>
   <label>要念的文本</label>
-  <textarea id="voiceText" placeholder="大家好，我是老杨。今天教你一句话做个3D网页。">大家好，我是老杨。今天教你一句话做个3D网页。</textarea>
-  <label>帧上限（长文本调大，默认 1000）</label>
-  <input id="maxFrames" type="number" value="1000">
-  <button onclick="doVoiceSynth()">用老杨音色合成</button>
+  <textarea id="voiceText" placeholder="大家好，今天教你一句话做个3D网页。">大家好，今天教你一句话做个3D网页。</textarea>
+  <div id="laoyangFrames">
+    <label>帧上限（老杨专用，长文本调大，默认 1000）</label>
+    <input id="maxFrames" type="number" value="1000">
+  </div>
+  <button onclick="doVoiceSynth()">合成试听</button>
   <div class="result" id="synthResult"></div>
+  <div class="notice" id="engineNotice">晓晓走联网神经语音，无需配置；想用克隆的本人声音，请先到上面「② 老杨音色」自检，五项全绿再切到老杨。克隆模型与参考音频不打包进软件，走本机外置配置。</div>
 </section>
 
 </main>
@@ -128,15 +136,26 @@ async function doVoiceCheck() {
     show('checkResult', ready, lines.join('\n'));
   } catch(e) { show('checkResult', false, '请求失败：' + e); }
 }
+function onEngineChange() {
+  // 帧上限仅老杨用：切晓晓时隐藏，切老杨时显示
+  var engine = document.getElementById('voiceEngine').value;
+  document.getElementById('laoyangFrames').style.display = (engine === 'laoyang') ? 'block' : 'none';
+}
 async function doVoiceSynth() {
+  var engine = document.getElementById('voiceEngine').value;
+  var label = (engine === 'laoyang') ? '老杨' : '晓晓';
   try {
-    var res = await post('/api/voice-synth', {
-      text: document.getElementById('voiceText').value,
-      max_frames: parseInt(document.getElementById('maxFrames').value) || 1000
-    });
-    show('synthResult', res.ok, res.ok ? ('✓ 合成成功（' + res.text_len + ' 字）\n文件：' + res.file) : ('✗ ' + res.error));
+    var payload = {engine: engine, text: document.getElementById('voiceText').value};
+    if (engine === 'laoyang') {
+      payload.max_frames = parseInt(document.getElementById('maxFrames').value) || 1000;
+    }
+    var res = await post('/api/voice-synth', payload);
+    show('synthResult', res.ok,
+      res.ok ? ('✓ ' + label + '合成成功（' + res.text_len + ' 字）\n文件：' + res.file) : ('✗ ' + res.error));
   } catch(e) { show('synthResult', false, '请求失败：' + e); }
 }
+// 页面加载时按默认引擎（晓晓）初始化帧上限显示
+onEngineChange();
 </script>
 </body>
 </html>

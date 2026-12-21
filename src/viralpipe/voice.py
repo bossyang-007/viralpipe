@@ -181,6 +181,26 @@ async def _synth_batch(cfg_path: Path, prefix: str) -> None:
     log.info("CONFIG_UPDATED")
 
 
+def synth_text(text: str, out_path: Path | str, tries: int = 5) -> Path:
+    """单段合成：文本 → mp3（晓晓音色，供桌面软件 UI 试听）。
+
+    复用 _synth_one 的重试 / 22s 超时 / 空文件清理逻辑，字级时间戳此处用不到。
+    晓晓走 edge-tts 联网合成，网络不通时抛 RuntimeError，由上层 UI 提示。
+
+    :param text: 要念的中文文本
+    :param out_path: 目标 mp3 路径（可含中文）
+    :param tries: 单段最大重试次数（默认 5）
+    :return: 实际输出 mp3 路径
+    """
+    # 目标目录：不存在则创建（产物写用户目录，避开只读 exe 目录）
+    dst = Path(out_path)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    # 调底层 async 单段合成，丢弃字级时间戳返回值
+    asyncio.run(_synth_one(text, dst, tries=tries))
+    log.info("晓晓单段合成成功：%s（%d 字）", dst, len(text))
+    return dst
+
+
 def synth_batch(cfg_path: Path | str, prefix: str = "vp") -> None:
     """同步入口：断点续传批量合成晓晓语音并写回配置。
 
