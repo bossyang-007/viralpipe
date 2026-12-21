@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""viralpipe：AI 爆文内容生产流水线。
+"""viralpipe：教程类干货内容的确定性生产流水线。
 
-四段流水线：draw（中文步骤图）→ voice（晓晓神经语音）→ video（演示视频）→ article（公众号 HTML 交付）。
+四段流水线：draw（中文步骤图）→ voice（晓晓/老杨语音）→ video（演示视频）→ article（公众号 HTML 交付）。
 由「爆文工厂」自动化流水线 60+ 篇成稿实战沉淀，踩坑经验固化在代码里。
 """
-__version__ = "0.1.0"
+# 版本升级 0.1.0 → 0.2.0：新增老杨音色（MOSS-TTS-Nano 零样本克隆，可选引擎）
+__version__ = "0.2.0"
 
-# 便捷导出：常用入口一层可达
-from . import article, draw, voice, writer  # noqa: F401
+# 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
+from . import article, draw, voice, voice_clone, writer  # noqa: F401

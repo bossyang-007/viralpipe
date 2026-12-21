@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "viralpipe"
-version = "0.1.0"
-description = "AI 爆文内容生产流水线：PIL 中文步骤图 + 晓晓神经语音演示视频 + 图文一体公众号 HTML"
+version = "0.2.0"
+description = "教程类干货内容确定性生产流水线：PIL 中文步骤图 + 晓晓/老杨语音演示视频 + 图文一体公众号 HTML"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
 authors = [{ name = "杨珍源" }]
-keywords = ["wechat", "tts", "video", "pil", "article"]
+keywords = ["wechat", "tts", "video", "pil", "article", "voice-clone"]
 dependencies = [
     "Pillow>=10.0",
     "imageio-ffmpeg",
@@ -19,9 +19,20 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+# 老杨音色（MOSS-TTS-Nano 零样本克隆）可选依赖：默认晓晓不需要，装了才启用克隆
+voiceclone = [
+    "numpy>=1.24",
+    "soundfile>=0.12",
+    "onnxruntime>=1.16",
+    "sentencepiece>=0.1.99",
+]
 
 [project.scripts]
 viralpipe = "viralpipe.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+# 老杨音色的官方 ONNX 运行时脚本 + torch stub 必须随包发布（官方 Apache-2.0，原样不改）
+[tool.setuptools.package-data]
+"viralpipe._moss" = ["*.py", "moss_tts_nano/*.py", "stubs/*.py", "stubs/torchaudio/*.py"]

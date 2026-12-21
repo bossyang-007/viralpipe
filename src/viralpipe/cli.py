@@ -103,6 +103,55 @@ def _cmd_write(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_voice_clone(args: argparse.Namespace) -> int:
+    """voice-clone 子命令：老杨音色自检 / 单段合成 / 批量合成。
+
+    :param args: 解析后的命令行参数
+    :return: 进程退出码，0=成功
+    """
+    # 延迟导入：只有真正用老杨音色时才加载 onnxruntime 等重依赖
+    from viralpipe.voice_clone import check_env, synth, synth_batch
+
+    # check：环境自检，打印五项体检表
+    if args.action == "check":
+        result = check_env()
+        # 逐项打印，便于用户定位缺哪项
+        for name, ok in result.items():
+            log.info("%s: %s", name, "OK" if ok else "FAIL")
+        # 未就绪时给出关键提示
+        if not result["ready"]:
+            log.error("老杨音色未就绪：模型/参考音频走环境变量 VP_LAOYANG_MODEL_DIR / "
+                      "VP_LAOYANG_PROMPT；缺 VC++ DLL 见文档")
+        return 0 if result["ready"] else 1
+    # synth：单段合成（文本直接传或读文件）
+    if args.action == "synth":
+        text = args.text
+        if args.text_file:
+            text = Path(args.text_file).read_text(encoding="utf-8")
+        if not text:
+            log.error("未提供文本（--text 或 --text-file）")
+            return 2
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            synth(text, out, max_frames=args.max_frames)
+        except RuntimeError as e:
+            log.error("老杨音色合成失败: %s", e)
+            return 1
+        log.info("OK %s", out)
+        return 0
+    # batch：批量合成并写回配置
+    if args.action == "batch":
+        try:
+            synth_batch(args.config, prefix=args.prefix)
+        except RuntimeError as e:
+            log.error("老杨音色批量失败: %s", e)
+            return 1
+        log.info("OK 配置已更新: %s", args.config)
+        return 0
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     """命令行主入口：argparse 三子命令分发。
 
@@ -141,6 +190,18 @@ def main(argv: list[str] | None = None) -> int:
     p_write.add_argument("--out", default=None,
                          help="输出 JSON 路径（缺省按标题-时间规则命名）")
     p_write.set_defaults(func=_cmd_write)
+
+    # voice-clone：老杨音色（可选引擎，MOSS-TTS-Nano 零样本克隆）
+    p_vc = sub.add_parser("voice-clone", help="老杨音色：自检/单段合成/批量合成")
+    p_vc.add_argument("action", choices=("check", "synth", "batch"),
+                      help="check=环境自检，synth=单段合成，batch=批量合成视频配置")
+    p_vc.add_argument("--text", default="", help="synth 用：要念的文本")
+    p_vc.add_argument("--text-file", default=None, help="synth 用：文本文件路径（UTF-8）")
+    p_vc.add_argument("--out", default="laoyang_out.wav", help="synth 用：输出 wav 路径")
+    p_vc.add_argument("--max-frames", type=int, default=1000, help="synth 用：帧上限，长文本调大")
+    p_vc.add_argument("--config", default="video_config.json", help="batch 用：视频配置 JSON 路径")
+    p_vc.add_argument("--prefix", default="vp", help="batch 用：音频段前缀")
+    p_vc.set_defaults(func=_cmd_voice_clone)
 
     args = p.parse_args(argv)
     return args.func(args)
