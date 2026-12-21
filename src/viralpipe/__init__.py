@@ -5,7 +5,8 @@
 由「爆文工厂」自动化流水线 60+ 篇成稿实战沉淀，踩坑经验固化在代码里。
 """
 # 版本升级 0.1.0 → 0.2.0：新增老杨音色（MOSS-TTS-Nano 零样本克隆，可选引擎）
-__version__ = "0.2.0"
+# 版本升级 0.2.0 → 0.2.1：voice.synth_text 单段合成接口（桌面软件语音引擎双选项）
+__version__ = "0.2.1"
 
 # 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
 from . import article, draw, voice, voice_clone, writer  # noqa: F401
