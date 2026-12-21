@@ -11,3 +11,6 @@ __version__ = "0.3.0"
 
 # 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
 from . import article, draw, voice, voice_clone, voice_profile, writer  # noqa: F401
+
+# 多配色主题候选封面（backlog 落地）：常用入口一层可达
+from .draw import THEME_ORDER, THEME_PRESETS, draw_all_themes, resolve_theme  # noqa: F401

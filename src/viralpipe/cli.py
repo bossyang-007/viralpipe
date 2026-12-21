@@ -49,7 +49,12 @@ def _cmd_draw(args: argparse.Namespace) -> int:
         except ValueError:
             log.error("尺寸格式错误（应为 16:9/9:16/3:4 或 宽x高）: %s", args.size)
             return 2
-    out = draw_steps(steps, args.out, size=size_arg)
+    # 尺寸/主题非法都归 ValueError，统一转退出码 2，避免栈回溯吓到命令行用户
+    try:
+        out = draw_steps(steps, args.out, size=size_arg, theme=args.theme)
+    except ValueError as e:
+        log.error("出图参数错误: %s", e)
+        return 2
     log.info("OK %s", out)
     return 0
 
@@ -169,6 +174,8 @@ def main(argv: list[str] | None = None) -> int:
     p_draw.add_argument("--out", required=True, help="输出 PNG 路径")
     p_draw.add_argument("--size", default="16:9",
                         help='尺寸预设 16:9/9:16/3:4 或 宽x高（如 720x1280），默认 16:9')
+    p_draw.add_argument("--theme", default="classic",
+                        help='配色主题 classic/tech/fresh/warm/ink，默认 classic')
     p_draw.set_defaults(func=_cmd_draw)
 
     # verify：HTML 结构校验
