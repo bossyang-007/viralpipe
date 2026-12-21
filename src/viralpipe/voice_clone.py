@@ -16,7 +16,9 @@
 4. torch/torchaudio 在推理链路只用于读参考音频，用 stubs/ 的 numpy+soundfile 顶替，
    省掉 200MB PyTorch 安装；
 5. 长文本会截断，必须按字数调大 --max-new-frames；
-6. 合规红线：只克隆本人声音或持书面授权的样本，不克隆他人。
+6. 打包态（exe）下 sys.executable 指向 exe 自身而非 python，无法像开发态那样用子进程拉起
+   推理脚本 —— 改为把 ASCII 运行时与 stubs 加入 sys.path 后，进程内直接调 infer_onnx.main()；
+7. 合规红线：只克隆本人声音或持书面授权的样本，不克隆他人。
 
 代码规范：逐行注释、多日志输出、禁用 os 做文件/进程管理（仅 os.environ 读环境变量）。
 """
@@ -182,19 +184,45 @@ def synth(text: str, out_path: Path | str, *, prompt: Path | str | None = None,
     pp = child_env.get("PYTHONPATH", "")
     child_env["PYTHONPATH"] = f"{rt / 'stubs'}{';' if pp else ''}{pp}"
     child_env["PYTHONWARNINGS"] = "ignore"
+    # 是否打包态：exe 里 sys.executable 指向 exe 自身，不能当 python 解释器起子进程
+    frozen = bool(getattr(sys, "frozen", False))
+    if frozen:
+        # 打包态：把 ASCII 运行时与 stubs 放到 sys.path 最前，进程内直接调官方 main()
+        # 运行时目录里含 infer_onnx.py / onnx_tts_runtime.py / moss_tts_nano / stubs
+        # stubs 放最前，保证 torch/torchaudio 命中 numpy+soundfile 替身而非真包
+        for p in (str(rt), str(rt / "stubs")):
+            if p in sys.path:
+                sys.path.remove(p)
+            sys.path.insert(0, p)
+        log.info("打包态：进程内调用官方推理（sys.executable=%s）", sys.executable)
     # 重试循环：推理偶发失败时重来
     last_err = None
     for k in range(tries):
         log.info("老杨音色合成第 %d/%d 次（%d 字）", k + 1, tries, len(text))
-        proc = subprocess.run(cmd, cwd=str(rt), env=child_env)
-        log.info("推理退出码：%s", proc.returncode)
-        if proc.returncode == 0 and ascii_out.exists() and ascii_out.stat().st_size > 2000:
+        if frozen:
+            # 进程内调用：main(argv) 只接收参数，不含解释器与脚本路径
+            try:
+                import infer_onnx  # 从 ASCII 运行时目录加载（已置于 sys.path[0]）
+                infer_onnx.main(cmd[2:])
+                ok = ascii_out.exists() and ascii_out.stat().st_size > 2000
+                log.info("进程内推理返回，输出存在=%s", ok)
+            except Exception as e:  # 推理异常按失败处理，进入重试
+                ok = False
+                last_err = f"进程内推理异常：{type(e).__name__} {e}"
+                log.exception("进程内推理异常")
+        else:
+            # 开发态：子进程拉起推理脚本（隔离 stub 环境污染主进程）
+            proc = subprocess.run(cmd, cwd=str(rt), env=child_env)
+            log.info("推理退出码：%s", proc.returncode)
+            ok = proc.returncode == 0 and ascii_out.exists() and ascii_out.stat().st_size > 2000
+            if not ok:
+                last_err = f"退出码 {proc.returncode}，输出存在={ascii_out.exists()}"
+        if ok:
             # 成功：从 ASCII 临时输出复制回目标（中文路径由 shutil 在 Python 层处理）
             shutil.copy2(str(ascii_out), str(dst))
             size_kb = dst.stat().st_size / 1024
             log.info("老杨音色合成成功：%s（%.1f KB）", dst, size_kb)
             return dst
-        last_err = f"退出码 {proc.returncode}，输出存在={ascii_out.exists()}"
         log.warning("本次失败：%s", last_err)
     # 全部失败：抛出明确错误
     raise RuntimeError(f"老杨音色合成失败（{tries} 次）：{last_err}")

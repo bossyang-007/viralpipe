@@ -69,7 +69,7 @@ python -m PyInstaller desktop/main.spec --noconfirm
 ## 六、分阶段里程碑
 
 1. **M1（本轮）**：规划文档 + 可运行骨架（标准库 server + Web UI + 三个 MVP 功能）+ PyInstaller spec。
-2. **M2**：打包 exe 实测，修 PyInstaller 常见的 hiddenimport / 资源路径坑。
+2. **M2（已完成 2026-12-21）**：PyInstaller 打包成功（exe 14.9MB + _internal 约 250MB），修掉打包态 `sys.executable` 指向 exe 自身的坑（voice_clone.synth 加 frozen 分支走进程内推理），exe 冒烟四 API 全通（含进程内真实合成 6.88 秒 wav）。
 3. **M3**：补视频出片 UI（配置表单 + 进度条）、写稿结果预览。
 4. **M4**：草稿箱直发 UI（凭据配置面板 + 一键发布，遵守渐进式确认）。
 
