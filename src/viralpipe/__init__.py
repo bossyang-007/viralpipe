@@ -7,4 +7,4 @@
 __version__ = "0.1.0"
 
 # 便捷导出：常用入口一层可达
-from . import article, draw, voice  # noqa: F401
+from . import article, draw, voice, writer  # noqa: F401

@@ -8,6 +8,7 @@
 不做子命令全家桶——复杂编排交给调用方脚本与后续 WorkBuddy 技能包。
 """
 import argparse
+import json  # write 子命令把结构化稿件序列化为 JSON 文件
 import logging
 import sys
 from pathlib import Path
@@ -75,6 +76,33 @@ def _cmd_plain(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_write(args: argparse.Namespace) -> int:
+    """write 子命令：调 LLM 写稿，把结构化 JSON 写到指定文件（供下游模块消费）。
+
+    :param args: 解析后的命令行参数
+    :return: 进程退出码，0=成功
+    """
+    from viralpipe.writer import write  # 延迟导入，只有真正写稿时才加载
+
+    try:
+        data = write(args.topic, audience=args.audience, extra=args.extra)
+    except RuntimeError as e:
+        # 配置缺失/网络失败/结构不合格都归到 WriterError(RuntimeError)，统一日志不裸抛
+        log.error("写稿失败: %s", e)
+        return 1
+    # 输出路径缺省时按「标题-时间」规则命名（产物命名规范）
+    out = args.out
+    if not out:
+        from viralpipe.article import gen_filename  # 延迟导入命名工具
+        out = gen_filename(data["title_candidates"][0]) + ".json"
+    p = Path(out)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    log.info("OK %s（标题 %d 条 / 段落 %d 节）", p,
+             len(data["title_candidates"]), len(data["sections"]))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """命令行主入口：argparse 三子命令分发。
 
@@ -104,6 +132,15 @@ def main(argv: list[str] | None = None) -> int:
     p_plain.add_argument("html", help="成稿 HTML 路径")
     p_plain.add_argument("--out", default=None, help="输出 txt 路径（缺省同名 .txt）")
     p_plain.set_defaults(func=_cmd_plain)
+
+    # write：调 LLM 写稿（P0-C，密钥走环境变量 WRITER_API_KEY）
+    p_write = sub.add_parser("write", help="调 LLM 写结构化稿件 JSON")
+    p_write.add_argument("--topic", required=True, help="写作主题（一句话）")
+    p_write.add_argument("--audience", default="AI 工具爱好者", help="目标读者画像")
+    p_write.add_argument("--extra", default="", help="附加要求（可选）")
+    p_write.add_argument("--out", default=None,
+                         help="输出 JSON 路径（缺省按标题-时间规则命名）")
+    p_write.set_defaults(func=_cmd_write)
 
     args = p.parse_args(argv)
     return args.func(args)
