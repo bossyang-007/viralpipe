@@ -6,7 +6,8 @@
 """
 # 版本升级 0.1.0 → 0.2.0：新增老杨音色（MOSS-TTS-Nano 零样本克隆，可选引擎）
 # 版本升级 0.2.0 → 0.2.1：voice.synth_text 单段合成接口（桌面软件语音引擎双选项）
-__version__ = "0.2.1"
+# 版本升级 0.2.1 → 0.3.0：voice_profile 可管理音色库 + quick_video 选音色出片
+__version__ = "0.3.0"
 
 # 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
-from . import article, draw, voice, voice_clone, writer  # noqa: F401
+from . import article, draw, voice, voice_clone, voice_profile, writer  # noqa: F401

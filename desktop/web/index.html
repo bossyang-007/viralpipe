@@ -12,14 +12,14 @@ body { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; margin: 0; pad
 header { background: #2b6cb0; color: #fff; padding: 18px 24px; }
 header h1 { margin: 0; font-size: 22px; }
 header p { margin: 4px 0 0; font-size: 13px; opacity: .9; }
-main { max-width: 860px; margin: 24px auto; padding: 0 16px; }
+main { max-width: 900px; margin: 24px auto; padding: 0 16px; }
 .card { background: #fff; border-radius: 10px; padding: 20px 24px; margin-bottom: 20px;
         box-shadow: 0 1px 4px rgba(0,0,0,.06); }
 .card h2 { margin: 0 0 14px; font-size: 18px; color: #2b6cb0; }
 label { display: block; font-size: 14px; margin: 10px 0 4px; font-weight: 600; }
 input, textarea, select { width: 100%; padding: 9px 11px; border: 1px solid #cbd5e0;
         border-radius: 6px; font-size: 14px; font-family: inherit; }
-textarea { min-height: 90px; resize: vertical; }
+textarea { min-height: 80px; resize: vertical; }
 .step-row { display: flex; gap: 8px; margin-bottom: 8px; }
 .step-row input:nth-child(1) { flex: 0 0 32%; }
 .step-row input:nth-child(2) { flex: 1; }
@@ -28,16 +28,30 @@ button { background: #2b6cb0; color: #fff; border: none; border-radius: 6px;
 button:hover { background: #245b93; }
 button:disabled { background: #a0aec0; cursor: not-allowed; }
 button.secondary { background: #718096; }
+button.danger { background: #c53030; }
+button.small { padding: 5px 12px; font-size: 12px; margin: 0 4px 0 0; }
 .result { margin-top: 14px; padding: 12px 14px; border-radius: 6px; background: #f7fafc;
           font-size: 13px; white-space: pre-wrap; word-break: break-all; display: none; }
 .result.ok { display: block; border-left: 4px solid #38a169; }
 .result.err { display: block; border-left: 4px solid #e53e3e; }
-.check-item { padding: 4px 0; font-size: 14px; }
-.check-ok { color: #276749; }
-.check-fail { color: #c53030; }
 small { color: #718096; }
 .notice { background: #fffaf0; border-left: 4px solid #dd6b20; padding: 10px 14px;
           border-radius: 4px; font-size: 13px; margin-top: 12px; }
+.voice-item { border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px;
+              margin-bottom: 10px; background: #fbfcfd; }
+.voice-item .vhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.voice-item .vname { font-weight: 700; font-size: 15px; }
+.voice-item .vtag { background: #ebf4ff; color: #2b6cb0; font-size: 11px;
+                    padding: 2px 8px; border-radius: 10px; }
+.voice-item .vtag.mine { background: #f0fff4; color: #276749; }
+.voice-item .vparams { margin-top: 8px; font-size: 12px; color: #4a5568; }
+.voice-item .vparams input { width: 110px; padding: 5px 8px; margin: 0 4px; }
+.rec-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+           background: #c53030; margin-right: 6px; animation: blink 1s infinite; }
+@keyframes blink { 50% { opacity: .3; } }
+.row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.row > * { flex: 1; min-width: 140px; }
+audio { width: 100%; margin-top: 8px; }
 </style>
 </head>
 <body>
@@ -65,41 +79,75 @@ small { color: #718096; }
   <div class="result" id="drawResult"></div>
 </section>
 
-<!-- 功能二：老杨音色自检 -->
+<!-- 功能二：音色库 -->
 <section class="card">
-  <h2>② 老杨音色 · 环境自检</h2>
-  <p><small>用你自己的声音讲解，需要先准备好模型与参考音频。点下面按钮检查五项是否就绪。</small></p>
-  <button onclick="doVoiceCheck()">检查老杨音色环境</button>
-  <div class="result" id="checkResult"></div>
-  <div class="notice">只克隆本人声音或持书面授权样本。模型与参考音频走环境变量配置，不打包进软件。</div>
+  <h2>② 音色库（选一个用于合成与视频）</h2>
+  <p><small>内置晓晓（联网零配置）与老杨（本地克隆），也可以录入自己的声音生成新音色。每个音色参数可单独调整。</small></p>
+  <label>当前音色</label>
+  <select id="voiceSelect" onchange="onVoiceSelect()"></select>
+  <div id="voiceList" style="margin-top:14px;"></div>
+  <button class="secondary" onclick="loadVoices()">刷新音色库</button>
+  <div class="result" id="voiceListResult"></div>
 </section>
 
-<!-- 功能三：语音合成试听（晓晓 / 老杨 两个可选项） -->
+<!-- 功能三：合成试听 -->
 <section class="card">
-  <h2>③ 语音合成试听</h2>
-  <label>语音引擎</label>
-  <select id="voiceEngine" onchange="onEngineChange()">
-    <option value="xiaoxiao">晓晓（微软神经女声 · 默认 · 联网零配置）</option>
-    <option value="laoyang">老杨（克隆本人声音 · 本地 · 需先自检）</option>
-  </select>
+  <h2>③ 合成试听</h2>
   <label>要念的文本</label>
   <textarea id="voiceText" placeholder="大家好，今天教你一句话做个3D网页。">大家好，今天教你一句话做个3D网页。</textarea>
-  <div id="laoyangFrames">
-    <label>帧上限（老杨专用，长文本调大，默认 1000）</label>
-    <input id="maxFrames" type="number" value="1000">
-  </div>
-  <button onclick="doVoiceSynth()">合成试听</button>
+  <button onclick="doVoiceSynth()">用选中音色合成</button>
   <div class="result" id="synthResult"></div>
-  <div class="notice" id="engineNotice">晓晓走联网神经语音，无需配置；想用克隆的本人声音，请先到上面「② 老杨音色」自检，五项全绿再切到老杨。克隆模型与参考音频不打包进软件，走本机外置配置。</div>
+  <div id="audioBox"></div>
+</section>
+
+<!-- 功能四：录入声音建音色 -->
+<section class="card">
+  <h2>④ 录入声音 · 一键生成克隆音色</h2>
+  <p><small>点录音，说 10-20 秒，停下，起个名字，一键生成你自己的音色。克隆模型不打包进软件，参考音频只存在你本机。</small></p>
+  <label>音色名字（自定义，如「我的声音」「小雨」）</label>
+  <input id="newVoiceName" placeholder="给你的音色起个名字">
+  <div style="margin-top:12px;">
+    <button class="secondary" id="recBtn" onclick="toggleRecord()">● 开始录音</button>
+    <span id="recStatus" style="font-size:13px;margin-left:8px;"></span>
+  </div>
+  <div id="recPreview" style="margin-top:8px;"></div>
+  <label style="margin-top:14px;"><input type="checkbox" id="consentChk" style="width:auto;margin-right:8px;">我确认这是本人声音或已获书面授权（合规要求）</label>
+  <button onclick="enrollVoice()">一键生成克隆音色</button>
+  <div class="result" id="enrollResult"></div>
+</section>
+
+<!-- 功能五：生成视频（选音色） -->
+<section class="card">
+  <h2>⑤ 生成视频（用选中音色配音）</h2>
+  <p><small>用上面选中的音色朗读旁白，生成带字幕的演示视频。步骤图会作为视频素材。</small></p>
+  <label>视频标题</label>
+  <input id="videoTitle" placeholder="如：一句话做个3D网页">
+  <label>旁白步骤（每行一段，会逐段配音）</label>
+  <textarea id="videoNarration" placeholder="大家好，今天教你一句话做个3D网页。&#10;第一步，打开工具。&#10;第二步，输入你的想法。">大家好，今天教你一句话做个3D网页。&#10;第一步，打开工具。&#10;第二步，输入你的想法。</textarea>
+  <button onclick="doVideo()">生成视频（当前音色：<span id="videoVoiceName">晓晓</span>）</button>
+  <div class="result" id="videoResult"></div>
+  <div id="videoBox"></div>
+  <div class="notice">视频生成较慢（几十秒到几分钟），请耐心等待；克隆音色需先到「② 音色库」确认就绪。</div>
 </section>
 
 </main>
 <script>
-// 前端逻辑：fetch 调后端 API，结果显示在对应卡片
+// ============ 全局状态 ============
+var voices = [];          // 音色库列表
+var currentVoice = 'xiaoxiao';  // 当前选中音色 ID
+var mediaRecorder = null; // 录音器
+var audioChunks = [];     // 录音数据块
+var lastRecordB64 = '';   // 最近一次录音的 base64
+
 function show(id, ok, text) {
   var el = document.getElementById(id);
   el.className = 'result ' + (ok ? 'ok' : 'err');
   el.textContent = text;
+}
+async function post(url, body) {
+  var r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify(body)});
+  return await r.json();
 }
 function addStep() {
   var row = document.createElement('div');
@@ -107,11 +155,8 @@ function addStep() {
   row.innerHTML = '<input placeholder="步骤标题"><input placeholder="说明">';
   document.getElementById('steps').appendChild(row);
 }
-async function post(url, body) {
-  var r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
-                            body: JSON.stringify(body)});
-  return await r.json();
-}
+
+// ============ ① 出步骤图 ============
 async function doDraw() {
   var rows = document.querySelectorAll('#steps .step-row');
   var steps = [];
@@ -125,37 +170,189 @@ async function doDraw() {
     show('drawResult', res.ok, res.ok ? ('✓ 已生成 ' + res.steps + ' 步（' + res.size + '）\n文件：' + res.file) : ('✗ ' + res.error));
   } catch(e) { show('drawResult', false, '请求失败：' + e); }
 }
-async function doVoiceCheck() {
+
+// ============ ② 音色库 ============
+async function loadVoices() {
   try {
-    var res = await post('/api/voice-check', {});
-    if (!res.ok) { show('checkResult', false, '✗ ' + res.error); return; }
-    var names = {onnxruntime:'推理引擎', model_dir:'模型目录', prompt:'参考音频', ascii_path:'ASCII路径', runtime:'运行时脚本'};
-    var lines = [], ready = res.checks.ready;
-    for (var k in names) lines.push((res.checks[k] ? '✓ ' : '✗ ') + names[k] + '：' + (res.checks[k] ? '就绪' : '缺失'));
-    lines.push(''); lines.push(ready ? '✓ 五项全绿，可以合成' : '✗ 未就绪，请按提示补齐');
-    show('checkResult', ready, lines.join('\n'));
-  } catch(e) { show('checkResult', false, '请求失败：' + e); }
+    var r = await fetch('/api/voices');
+    var res = await r.json();
+    if (!res.ok) { show('voiceListResult', false, '✗ ' + res.error); return; }
+    voices = res.voices;
+    renderVoiceList();
+    renderVoiceSelect();
+  } catch(e) { show('voiceListResult', false, '请求失败：' + e); }
 }
-function onEngineChange() {
-  // 帧上限仅老杨用：切晓晓时隐藏，切老杨时显示
-  var engine = document.getElementById('voiceEngine').value;
-  document.getElementById('laoyangFrames').style.display = (engine === 'laoyang') ? 'block' : 'none';
+
+function renderVoiceSelect() {
+  var sel = document.getElementById('voiceSelect');
+  sel.innerHTML = '';
+  voices.forEach(function(v) {
+    var opt = document.createElement('option');
+    opt.value = v.id;
+    opt.textContent = v.name + (v.builtin ? '（内置）' : '（自建）');
+    sel.appendChild(opt);
+  });
+  sel.value = currentVoice;
+  onVoiceSelect();
 }
-async function doVoiceSynth() {
-  var engine = document.getElementById('voiceEngine').value;
-  var label = (engine === 'laoyang') ? '老杨' : '晓晓';
-  try {
-    var payload = {engine: engine, text: document.getElementById('voiceText').value};
-    if (engine === 'laoyang') {
-      payload.max_frames = parseInt(document.getElementById('maxFrames').value) || 1000;
+
+function onVoiceSelect() {
+  currentVoice = document.getElementById('voiceSelect').value;
+  var v = voices.find(function(x) { return x.id === currentVoice; });
+  document.getElementById('videoVoiceName').textContent = v ? v.name : currentVoice;
+}
+
+function renderVoiceList() {
+  var box = document.getElementById('voiceList');
+  box.innerHTML = '';
+  voices.forEach(function(v) {
+    var item = document.createElement('div');
+    item.className = 'voice-item';
+    var tag = v.builtin ? '<span class="vtag">内置</span>' : '<span class="vtag mine">自建</span>';
+    var isClone = (v.kind !== 'builtin_xiaoxiao');
+    var paramsHtml = '';
+    if (!isClone) {
+      paramsHtml = '<label style="font-size:12px;">语速 <input id="p_rate_' + v.id + '" value="' + (v.params.rate || '+8%') + '"></label>';
+    } else {
+      paramsHtml = '<label style="font-size:12px;">帧上限 <input id="p_frames_' + v.id + '" type="number" value="' + (v.params.max_frames || 1000) + '"></label>' +
+                   '<label style="font-size:12px;">采样模式 <select id="p_mode_' + v.id + '" style="width:110px;padding:5px;"><option value="fixed"' + (v.params.sample_mode==='fixed'?' selected':'') + '>fixed</option><option value="greedy"' + (v.params.sample_mode==='greedy'?' selected':'') + '>greedy</option><option value="full"' + (v.params.sample_mode==='full'?' selected':'') + '>full</option></select></label>';
     }
-    var res = await post('/api/voice-synth', payload);
-    show('synthResult', res.ok,
-      res.ok ? ('✓ ' + label + '合成成功（' + res.text_len + ' 字）\n文件：' + res.file) : ('✗ ' + res.error));
+    var delBtn = v.builtin ? '' : '<button class="danger small" onclick="delVoice(\'' + v.id + '\')">删除</button>';
+    item.innerHTML =
+      '<div class="vhead"><span class="vname">' + v.name + '</span>' + tag +
+        '<button class="small" onclick="selectVoice(\'' + v.id + '\')">选中</button>' + delBtn + '</div>' +
+      '<div class="vparams">' + paramsHtml +
+        '<button class="small secondary" onclick="saveVoice(\'' + v.id + '\')">保存参数</button>' +
+        '<span style="margin-left:10px;">ID: ' + v.id + '</span></div>';
+    box.appendChild(item);
+  });
+}
+
+function selectVoice(id) {
+  currentVoice = id;
+  document.getElementById('voiceSelect').value = id;
+  onVoiceSelect();
+  show('voiceListResult', true, '✓ 已选中音色：' + voices.find(function(v){return v.id===id;}).name);
+}
+
+async function saveVoice(id) {
+  var v = voices.find(function(x) { return x.id === id; });
+  var params = {};
+  if (v.kind === 'builtin_xiaoxiao') {
+    params.rate = document.getElementById('p_rate_' + id).value;
+  } else {
+    params.max_frames = parseInt(document.getElementById('p_frames_' + id).value) || 1000;
+    params.sample_mode = document.getElementById('p_mode_' + id).value;
+  }
+  var res = await post('/api/voices/update', {id: id, params: params});
+  show('voiceListResult', res.ok, res.ok ? '✓ 参数已保存' : ('✗ ' + res.error));
+  if (res.ok) loadVoices();
+}
+
+async function delVoice(id) {
+  if (!confirm('确定删除这个音色？')) return;
+  var res = await post('/api/voices/delete', {id: id});
+  show('voiceListResult', res.ok, res.ok ? '✓ 已删除' : ('✗ ' + res.error));
+  if (res.ok) { if (currentVoice === id) currentVoice = 'xiaoxiao'; loadVoices(); }
+}
+
+// ============ ③ 合成试听 ============
+async function doVoiceSynth() {
+  var text = document.getElementById('voiceText').value;
+  try {
+    var res = await post('/api/voice-synth', {voice_id: currentVoice, text: text});
+    if (res.ok) {
+      var vname = res.voice_name || currentVoice;
+      show('synthResult', true, '✓ ' + vname + '合成成功（' + res.text_len + ' 字）\n文件：' + res.file);
+      document.getElementById('audioBox').innerHTML = '<audio controls src="/file?path=' + encodeURIComponent(res.file) + '"></audio>';
+    } else {
+      show('synthResult', false, '✗ ' + res.error);
+    }
   } catch(e) { show('synthResult', false, '请求失败：' + e); }
 }
-// 页面加载时按默认引擎（晓晓）初始化帧上限显示
-onEngineChange();
+
+// ============ ④ 录音建档 ============
+async function toggleRecord() {
+  var btn = document.getElementById('recBtn');
+  var status = document.getElementById('recStatus');
+  if (mediaRecorder && mediaRecorder.state === 'recording') {
+    mediaRecorder.stop();
+    btn.textContent = '● 开始录音';
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    show('enrollResult', false, '✗ 浏览器不支持录音，请用 Chrome/Edge，或改用文件上传方式');
+    return;
+  }
+  try {
+    var stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    audioChunks = [];
+    mediaRecorder = new MediaRecorder(stream);
+    mediaRecorder.ondataavailable = function(e) { if (e.data.size) audioChunks.push(e.data); };
+    mediaRecorder.onstop = function() {
+      var blob = new Blob(audioChunks, {type: 'audio/webm'});
+      var reader = new FileReader();
+      reader.onloadend = function() {
+        lastRecordB64 = reader.result;
+        document.getElementById('recPreview').innerHTML =
+          '<audio controls src="' + reader.result + '"></audio><div style="font-size:12px;color:#718096;">录音大小：' + blob.size + ' B</div>';
+      };
+      reader.readAsDataURL(blob);
+      status.textContent = '录音完成，请起名字并一键生成';
+      stream.getTracks().forEach(function(t) { t.stop(); });
+    };
+    mediaRecorder.start();
+    btn.textContent = '■ 停止录音';
+    status.innerHTML = '<span class="rec-dot"></span>录音中…';
+  } catch(e) {
+    show('enrollResult', false, '✗ 无法访问麦克风：' + e);
+  }
+}
+
+async function enrollVoice() {
+  var name = document.getElementById('newVoiceName').value.trim();
+  if (!name) { show('enrollResult', false, '✗ 请先给音色起个名字'); return; }
+  if (!lastRecordB64) { show('enrollResult', false, '✗ 请先录音'); return; }
+  if (!document.getElementById('consentChk').checked) {
+    show('enrollResult', false, '✗ 请勾选合规声明（只克隆本人声音或授权样本）'); return;
+  }
+  show('enrollResult', true, '正在生成音色，请稍候（需转码参考音频）…');
+  try {
+    var res = await post('/api/voices/enroll', {
+      name: name, audio_base64: lastRecordB64, consent: true
+    });
+    if (res.ok) {
+      show('enrollResult', true, '✓ 音色「' + res.voice.name + '」已生成！可在音色库中选中它。');
+      document.getElementById('newVoiceName').value = '';
+      loadVoices();
+    } else {
+      show('enrollResult', false, '✗ ' + res.error);
+    }
+  } catch(e) { show('enrollResult', false, '请求失败：' + e); }
+}
+
+// ============ ⑤ 生成视频 ============
+async function doVideo() {
+  var title = document.getElementById('videoTitle').value.trim();
+  var lines = document.getElementById('videoNarration').value.split('\n').map(function(s){return s.trim();}).filter(Boolean);
+  if (!title) { show('videoResult', false, '✗ 请填视频标题'); return; }
+  if (!lines.length) { show('videoResult', false, '✗ 请填旁白步骤'); return; }
+  show('videoResult', true, '正在生成视频，请稍候（几十秒到几分钟）…');
+  try {
+    var res = await post('/api/video', {
+      title: title, voice_id: currentVoice, narrations: lines, size: document.getElementById('size').value
+    });
+    if (res.ok) {
+      show('videoResult', true, '✓ 视频已生成（音色：' + res.voice_name + '）\n文件：' + res.file);
+      document.getElementById('videoBox').innerHTML = '<video controls width="100%" src="/file?path=' + encodeURIComponent(res.file) + '"></video>';
+    } else {
+      show('videoResult', false, '✗ ' + res.error);
+    }
+  } catch(e) { show('videoResult', false, '请求失败：' + e); }
+}
+
+// ============ 初始化 ============
+loadVoices();
 </script>
 </body>
 </html>

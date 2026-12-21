@@ -27,6 +27,7 @@ analysis = Analysis(  # noqa: F821 - PyInstaller 全局
     hiddenimports=[
         # viralpipe 库各模块（动态导入，静态分析抓不到）
         "viralpipe", "viralpipe.draw", "viralpipe.voice", "viralpipe.voice_clone",
+        "viralpipe.voice_profile", "viralpipe.quick_video",
         "viralpipe.video", "viralpipe.article", "viralpipe.writer", "viralpipe.cli",
         "viralpipe.wechat_draft", "viralpipe.codeblock", "viralpipe.carddiagram", "viralpipe.embed",
         # _moss 运行时（老杨音色）
