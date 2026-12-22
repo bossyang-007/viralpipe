@@ -196,7 +196,7 @@ def _cmd_manifest_render(args: argparse.Namespace) -> int:
         from viralpipe.article import gen_filename
         name = gen_filename(spec["cover_title"])
     try:
-        mp = render_tracked(spec, args.out, name)
+        mp = render_tracked(spec, args.out, name, qc_check=args.qc)
     except (ValueError, OSError, RuntimeError) as e:
         log.error("出图失败: %s", e)
         return 1
@@ -205,15 +205,71 @@ def _cmd_manifest_render(args: argparse.Namespace) -> int:
 
 
 def _cmd_manifest_verify(args: argparse.Namespace) -> int:
-    """manifest-verify：校验产物完好性，--rerender 时逐张重渲比对 sha256。"""
+    """manifest-verify：校验产物完好性，--rerender 重渲比对，--qc 跑可证伪质检。"""
     from viralpipe.manifest import verify  # 延迟导入
-    checks = verify(args.manifest, rerender=args.rerender)
-    # 逐项打印，便于定位到底哪项失败（文件缺失/hash 不符/环境变了/重渲不一致）
+    checks = verify(args.manifest, rerender=args.rerender, qc_check=args.qc)
+    # 逐项打印，跳过附加的 qc 报告字典（只打印布尔/None 检查项）
     for name, ok in checks.items():
+        if name == "qc":
+            continue
         log.info("  %s: %s", name,
                  "SKIP" if ok is None else ("OK" if ok else "FAIL"))
+    if args.qc and isinstance(checks.get("qc"), dict):
+        from viralpipe.qc import format_report
+        log.info("\n%s", format_report(checks["qc"]))
     # 总开关决定退出码：0=可通过，1=校验失败
     return 0 if checks.get("all_ok") else 1
+
+
+def _cmd_qc(args: argparse.Namespace) -> int:
+    """qc 子命令：可证伪质检（版面溢出/产物非空白/语速/字幕时间轴），退出码 0/1。"""
+    from viralpipe.qc import format_report, run_qc  # 延迟导入
+
+    spec = None
+    if args.spec:
+        try:
+            spec = _load_manifest_spec(args)  # 复用 manifest spec 校验与归一化
+        except ValueError as e:
+            log.error("质检参数错误: %s", e)
+            return 2
+    # 旁白文本：直接传参或从 UTF-8 文件读取
+    narration = args.narration
+    if args.narration_file:
+        try:
+            narration = Path(args.narration_file).read_text(encoding="utf-8")
+        except OSError as e:
+            log.error("旁白文件读取失败: %s", e)
+            return 2
+    # 字幕时间轴 JSON（可选）
+    captions = None
+    if args.timeline:
+        try:
+            captions = json.loads(Path(args.timeline).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            log.error("时间轴读取/解析失败: %s", e)
+            return 2
+    try:
+        report = run_qc(spec=spec, files=args.files or None,
+                        narration=narration, duration=args.duration,
+                        captions=captions, strict=args.strict)
+    except (ValueError, OSError, RuntimeError) as e:
+        log.error("质检执行失败: %s", e)
+        return 2
+    # 落盘 JSON 报告（可选，便于 CI / 归档）
+    if args.out:
+        p = Path(args.out)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        log.info("JSON 质检报告已落盘: %s", p)
+    # 落盘可读文本报告（可选）
+    text = format_report(report)
+    if args.report:
+        p = Path(args.report)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        log.info("文本质检报告已落盘: %s", p)
+    log.info("\n%s", text)
+    return 0 if report["all_ok"] else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -275,6 +331,8 @@ def main(argv: list[str] | None = None) -> int:
     p_mr.add_argument("--out", required=True, help="输出目录（图 + manifest.json）")
     p_mr.add_argument("--name", default=None,
                       help="产物基名（缺省按标题-时间规则命名，不覆盖历史产物）")
+    p_mr.add_argument("--qc", action="store_true",
+                      help="出图同时跑质检，把可证伪指标报告写进 manifest.qc")
     p_mr.set_defaults(func=_cmd_manifest_render)
 
     # manifest-verify：校验产物，--rerender 重渲逐张比对 sha256（证伪核心）
@@ -282,7 +340,23 @@ def main(argv: list[str] | None = None) -> int:
     p_mv.add_argument("manifest", help="manifest.json 路径")
     p_mv.add_argument("--rerender", action="store_true",
                       help="用 spec 在临时目录重渲，逐张比对 sha256（确定性硬证据）")
+    p_mv.add_argument("--qc", action="store_true",
+                      help="按 spec 重跑可证伪质检（追加 qc_ok 检查项）")
     p_mv.set_defaults(func=_cmd_manifest_verify)
+
+    # qc：可证伪指标集（版面溢出/产物非空白/语速/字幕时间轴）
+    p_qc = sub.add_parser("qc", help="可证伪质检：版面溢出/语速/时间轴，合格退出码 0")
+    p_qc.add_argument("--spec", default=None, help="spec JSON 文件（渲染前版面质检）")
+    p_qc.add_argument("--files", nargs="*", default=None, help="已出 PNG 路径列表（文件级质检）")
+    p_qc.add_argument("--narration", default=None, help="旁白文本（与 --duration 配合查语速）")
+    p_qc.add_argument("--narration-file", default=None, help="旁白文本文件路径（UTF-8）")
+    p_qc.add_argument("--duration", type=float, default=None, help="旁白时长（秒）")
+    p_qc.add_argument("--timeline", default=None,
+                      help="字幕时间轴 JSON 路径：[{text,start,end,total?}]")
+    p_qc.add_argument("--strict", action="store_true", help="警告也算失败（硬门槛）")
+    p_qc.add_argument("--out", default=None, help="输出 JSON 质检报告路径")
+    p_qc.add_argument("--report", default=None, help="输出可读文本质检报告路径")
+    p_qc.set_defaults(func=_cmd_qc)
 
     args = p.parse_args(argv)
     return args.func(args)

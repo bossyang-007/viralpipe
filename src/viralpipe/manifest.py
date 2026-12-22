@@ -154,26 +154,34 @@ def build_manifest(spec: dict, files: list[Path], out_dir: Path | str,
 
 
 def render_tracked(spec: dict, out_dir: Path | str, name: str,
-                   manifest_name: str = "manifest.json") -> Path:
+                   manifest_name: str = "manifest.json",
+                   qc_check: bool = False) -> Path:
     """出图并落 manifest.json（render 侧主入口）。
 
+    :param qc_check: True 时顺带跑 qc.run_qc（版面 + 产物文件级），把质检报告写进 manifest["qc"]
     :return: manifest.json 路径
     """
     out_dir = Path(out_dir)  # 统一 Path
     out_dir.mkdir(parents=True, exist_ok=True)  # 幂等建目录
     files = render_from_spec(spec, out_dir, name)  # 先出图
     manifest = build_manifest(spec, files, out_dir, name)  # 再算摘要
+    if qc_check:  # 交付前自动验收：把可证伪指标固化进 manifest
+        from viralpipe.qc import run_qc  # 延迟导入，避免无质检场景加载测量逻辑
+        manifest["qc"] = run_qc(spec=spec, files=files)  # 版面 + 产物双检
+        log.info("manifest 已附质检报告：all_ok=%s", manifest["qc"]["all_ok"])
     mp = out_dir / manifest_name  # manifest 落盘路径
     mp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     log.info("manifest 已落盘：%s", mp)
     return mp
 
 
-def verify(manifest_path: Path | str, rerender: bool = False) -> dict:
-    """校验 manifest：文件存在 / hash 一致 / 环境一致，可选重渲逐张比对。
+def verify(manifest_path: Path | str, rerender: bool = False,
+           qc_check: bool = False) -> dict:
+    """校验 manifest：文件存在 / hash 一致 / 环境一致，可选重渲比对 + 质检。
 
     :param manifest_path: manifest.json 路径
     :param rerender: True 时用 spec 在临时目录重渲，逐张比对 sha256（可证伪核心）
+    :param qc_check: True 时按 spec 跑可证伪质检，追加 qc_ok 布尔检查项
     :return: {检查项: bool}，含 all_ok 总开关；全部 True 才算通过
     """
     mp = Path(manifest_path)  # 统一 Path
@@ -226,10 +234,20 @@ def verify(manifest_path: Path | str, rerender: bool = False) -> dict:
     else:
         checks["rerender_ok"] = None  # 未执行，明确标记 None 而非 False
 
-    # 6. 总开关：忽略 None（未执行的项），其余全部 True 才 all_ok
+    # 6. 可选质检（可证伪指标集）：按当前 spec 重跑版面检查，spec 被改也能抓
+    qc_report = None
+    if qc_check:
+        from viralpipe.qc import run_qc  # 延迟导入
+        qc_report = run_qc(spec=spec)
+        checks["qc_ok"] = qc_report["all_ok"]
+
+    # 7. 总开关：忽略 None（未执行的项），其余全部 True 才 all_ok
     checks["all_ok"] = all(v is None or v is True
                            for k, v in checks.items() if k != "all_ok")
     log.info("manifest 校验完成：%s（all_ok=%s）", checks, checks["all_ok"])
+    # 质检报告作为附加字段返回（不混进 bool 检查表，避免污染 all_ok 计算）
+    if qc_report is not None:
+        checks["qc"] = qc_report
     return checks
 
 
