@@ -170,6 +170,19 @@ def init(cfg):
             if wt:
                 seg["_word_times"] = wt  # 内部键：下划线开头，写回配置时无副作用
             _ni += 1
+    # 镜头停留参数化（阶段 13）：显式配置 tail_hold_sec / min_tail_hold_sec
+    # 或 timeline_auto_pad 时，按末元素停留阈值自动补足每镜时长；
+    # 缺省不改动历史配置，保证旧视频配置逐帧一致（确定性向后兼容）
+    if (cfg.get("tail_hold_sec") is not None
+            or cfg.get("min_tail_hold_sec") is not None
+            or cfg.get("timeline_auto_pad", False)):
+        from viralpipe.timeline import plan_timeline
+        cfg, tl_report = plan_timeline(cfg, in_place=True,
+                                       mode=cfg.get("timeline_mode", "pad"))
+        print(f"[timeline] 模式={tl_report['mode']} 末元素停留>="
+              f"{tl_report['metrics']['min_tail_hold_sec']:.2f}s，"
+              f"调整 {tl_report['adjusted_count']} 镜（重排 {tl_report['retimed_count']}），"
+              f"总时长 {tl_report['total_before']:.1f}s -> {tl_report['total_after']:.1f}s")
     # 时间轴：按每段旁白时长 + 缓冲自动累加
     t = 0.0
     SEGS = []
@@ -234,8 +247,10 @@ def draw_segment(t, a, b, idx, seg):
         if seg.get("subtitle"):  # 口播字幕区
             sub = seg["subtitle"]
             wt = seg.get("_word_times")  # 字级时间戳：有则按真实发音进度显形
+            # 打字机节奏参数可由 timeline.plan_timeline(mode="retime") 按实测时长反推写回
             kk = (subtitle_k(wt, sub, t - a) if wt
-                  else type_k(t, a, b, sub, delay=0.9, fill=0.85))
+                  else type_k(t, a, b, sub, delay=seg.get("typewriter_delay", 0.9),
+                              fill=seg.get("typewriter_fill", 0.85)))
             shown = sub[:kk]
             d.rounded_rectangle([72, 470, 1150, 566], radius=14, fill=hexrgb(C["card"]))
             for bi in range(5):
@@ -258,7 +273,8 @@ def draw_segment(t, a, b, idx, seg):
         sub = seg.get("subtitle", "")
         wt = seg.get("_word_times")  # 字级时间戳：有则按真实发音进度显形
         k = (subtitle_k(wt, sub, t - a) if wt
-             else type_k(t, a, b, sub, delay=0.3, fill=0.8))
+             else type_k(t, a, b, sub, delay=seg.get("typewriter_delay", 0.3),
+                         fill=seg.get("typewriter_fill", 0.8)))
         for li, ln in enumerate(wrap_cn(d, sub[:k], font(24), 1080)[:3]):
             d.text((84, 372 + li * 40), ln, font=font(24), fill=hexrgb(C["ink"]))
         d.text((84, 560), seg.get("tip", ""), font=font(18), fill=hexrgb(C["gray"]))
@@ -272,7 +288,8 @@ def draw_segment(t, a, b, idx, seg):
         d.rounded_rectangle([720, 132, 1160, 585], radius=16, fill=hexrgb(C["card"]))
         d.text((744, 152), seg.get("cmd_title", "可直接复制的指令"), font=font(20, True), fill=hexrgb(C["orange"]))
         cmd = seg.get("cmd", "")
-        k = type_k(t, a, b, cmd, delay=0.4, fill=0.85)
+        k = type_k(t, a, b, cmd, delay=seg.get("typewriter_delay", 0.4),
+                   fill=seg.get("typewriter_fill", 0.85))
         cnt = 0; yy = 196
         for ln in wrap_cn(d, cmd, font(18), 390):
             show = ""
@@ -290,7 +307,8 @@ def draw_segment(t, a, b, idx, seg):
         d.rounded_rectangle([70, hy - 8, 1120, hy + 92], radius=14, outline=hexrgb(C["orange"]), width=4)
     elif typ == "end":
         sub = seg.get("text", "照着做就行")
-        k = type_k(t, a, b, sub, delay=0.2, fill=0.5)
+        k = type_k(t, a, b, sub, delay=seg.get("typewriter_delay", 0.2),
+                   fill=seg.get("typewriter_fill", 0.5))
         center_text(d, 120, sub[:k], font(38, True), hexrgb(C["blue_d"]))
         if seg.get("image"):
             paste_fit(im, IMG[seg["image"]], (180, 190, 1020, 560))

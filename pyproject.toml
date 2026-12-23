@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "viralpipe"
-version = "0.6.0"
+version = "0.7.0"
 description = "教程类干货内容确定性生产流水线：PIL 中文步骤图 + 晓晓/老杨语音演示视频 + 图文一体公众号 HTML"
 readme = "README.md"
 requires-python = ">=3.9"

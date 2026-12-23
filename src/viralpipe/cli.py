@@ -272,6 +272,67 @@ def _cmd_qc(args: argparse.Namespace) -> int:
     return 0 if report["all_ok"] else 1
 
 
+def _load_config_json(path: str) -> dict:
+    """读取视频配置 JSON，解析失败统一归 ValueError 供子命令转退出码 2。"""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValueError(f"配置读取/解析失败: {path} ({e})") from e
+    if not isinstance(data, dict) or not isinstance(data.get("segments"), list):
+        raise ValueError(f"配置必须是含 segments 数组的 JSON 对象: {path}")
+    return data
+
+
+def _timeline_overrides(args: argparse.Namespace) -> dict:
+    """从命令行参数提取显式时间轴阈值覆盖（未传的键不进 dict，保留配置/缺省值）。"""
+    out = {}
+    if getattr(args, "min_tail_hold", None) is not None:
+        out["min_tail_hold_sec"] = args.min_tail_hold
+    if getattr(args, "buffer_sec", None) is not None:
+        out["buffer_sec"] = args.buffer_sec
+    return out
+
+
+def _cmd_timeline_plan(args: argparse.Namespace) -> int:
+    """timeline-plan：按末元素停留阈值自动补足镜头时长，写出调整后视频配置。"""
+    from viralpipe.timeline import format_report, plan_timeline
+
+    try:
+        cfg = _load_config_json(args.config)
+        new_cfg, report = plan_timeline(
+            cfg, metrics=_timeline_overrides(args), allow_shrink=args.allow_shrink,
+            attach_sidecars=not args.no_sidecar, mode=args.mode)
+    except ValueError as e:
+        log.error("时间轴规划失败: %s", e)
+        return 2
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(new_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    log.info("调整后视频配置已落盘: %s", out)
+    if args.report:
+        rp = Path(args.report)
+        rp.parent.mkdir(parents=True, exist_ok=True)
+        rp.write_text(format_report(report), encoding="utf-8")
+        log.info("时间轴报告已落盘: %s", rp)
+    log.info("\n%s", format_report(report))
+    return 0 if report["ok"] else 1
+
+
+def _cmd_timeline_check(args: argparse.Namespace) -> int:
+    """timeline-check：只读校验镜头时间轴，不合格退出码 1，参数错退出码 2。"""
+    from viralpipe.timeline import check_timeline, format_report
+
+    try:
+        cfg = _load_config_json(args.config)
+        report = check_timeline(cfg, metrics=_timeline_overrides(args),
+                                attach_sidecars=not args.no_sidecar)
+    except ValueError as e:
+        log.error("时间轴检查失败: %s", e)
+        return 2
+    log.info("\n%s", format_report(report))
+    return 0 if report["ok"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     """命令行主入口：argparse 多子命令分发。
 
@@ -357,6 +418,34 @@ def main(argv: list[str] | None = None) -> int:
     p_qc.add_argument("--out", default=None, help="输出 JSON 质检报告路径")
     p_qc.add_argument("--report", default=None, help="输出可读文本质检报告路径")
     p_qc.set_defaults(func=_cmd_qc)
+
+    # timeline-plan：按末元素停留阈值自动补足镜头时长（阶段 13）
+    p_tp = sub.add_parser("timeline-plan", help="按末元素停留阈值自动补足镜头时长并写回视频配置")
+    p_tp.add_argument("--config", required=True, help="输入视频配置 JSON 路径")
+    p_tp.add_argument("--out", required=True, help="调整后视频配置 JSON 输出路径")
+    p_tp.add_argument("--min-tail-hold", type=float, default=None,
+                      help="覆盖每镜末元素最短停留秒数（缺省取 qc 指标 1.1s）")
+    p_tp.add_argument("--buffer-sec", type=float, default=None,
+                      help="覆盖旁白后缓冲秒数（缺省 0.8s）")
+    p_tp.add_argument("--mode", choices=("pad", "retime"), default="pad",
+                      help="pad=补足时长（默认）；retime=优先重排打字机节奏、必要时才补时长")
+    p_tp.add_argument("--allow-shrink", action="store_true",
+                      help="允许把过长镜头压缩到最短合规时长（默认只补不缩）")
+    p_tp.add_argument("--no-sidecar", action="store_true",
+                      help="不加载 .words.json 字级时间戳（纯打字机口径）")
+    p_tp.add_argument("--report", default=None, help="输出可读文本时间轴报告路径")
+    p_tp.set_defaults(func=_cmd_timeline_plan)
+
+    # timeline-check：只读校验镜头时间轴
+    p_tc = sub.add_parser("timeline-check", help="只读校验镜头停留/旁白缓冲，合格退出码 0")
+    p_tc.add_argument("--config", required=True, help="视频配置 JSON 路径")
+    p_tc.add_argument("--min-tail-hold", type=float, default=None,
+                      help="覆盖每镜末元素最短停留秒数")
+    p_tc.add_argument("--buffer-sec", type=float, default=None,
+                      help="覆盖旁白后缓冲秒数")
+    p_tc.add_argument("--no-sidecar", action="store_true",
+                      help="不加载 .words.json 字级时间戳")
+    p_tc.set_defaults(func=_cmd_timeline_check)
 
     args = p.parse_args(argv)
     return args.func(args)

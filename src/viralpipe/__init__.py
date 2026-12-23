@@ -10,10 +10,11 @@
 # 版本升级 0.3.0 → 0.4.0：多配色主题候选封面（THEME_PRESETS 五套 + draw_all_themes）
 # 版本升级 0.4.0 → 0.5.0：确定性可证伪 manifest（render_tracked + verify --rerender）
 # 版本升级 0.5.0 → 0.6.0：可证伪质量指标集 + 渲染前/后自动质检（qc 模块）
-__version__ = "0.6.0"
+# 版本升级 0.6.0 → 0.7.0：镜头停留参数化 + 时间轴自动补足（timeline 模块）
+__version__ = "0.7.0"
 
 # 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
-from . import article, draw, manifest, qc, voice, voice_clone, voice_profile, writer  # noqa: F401
+from . import article, draw, manifest, qc, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
 
 # 多配色主题候选封面（backlog 落地）：常用入口一层可达
 from .draw import THEME_ORDER, THEME_PRESETS, draw_all_themes, resolve_theme  # noqa: F401
@@ -23,3 +24,6 @@ from .manifest import normalize_spec, render_tracked, verify  # noqa: F401
 
 # 可证伪质量指标集（阶段12）：常用入口一层可达
 from .qc import METRICS, check_layout, check_pace, check_timeline, run_qc  # noqa: F401
+
+# 镜头停留参数化（阶段13）：常用入口一层可达
+from .timeline import TIMELINE_SCHEMA, check_timeline as check_video_timeline, plan_timeline  # noqa: F401
