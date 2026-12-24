@@ -467,6 +467,73 @@ def _cmd_ledger_qc(args: argparse.Namespace) -> int:
     return 0 if report["all_ok"] else 1  # 总开关决定退出码契约
 
 
+def _mastering_targets_from_args(args: argparse.Namespace) -> dict:
+    """把 CLI 的响度/降速开关组装成覆盖 dict（未传的开关为 None，交由 resolve_targets 忽略）。"""
+    overrides = {}  # 只收集显式传入的覆盖项
+    if getattr(args, "target_lufs", None) is not None:  # 目标响度
+        overrides["target_lufs"] = args.target_lufs
+    if getattr(args, "tolerance_lu", None) is not None:  # 容差窗口
+        overrides["tolerance_lu"] = args.tolerance_lu
+    if getattr(args, "max_true_peak", None) is not None:  # 真峰值天花板
+        overrides["max_true_peak_dbtp"] = args.max_true_peak
+    if getattr(args, "max_rounds", None) is not None:  # 闭环轮数
+        overrides["max_rounds"] = args.max_rounds
+    if getattr(args, "max_slowdown", None) is not None:  # 降速上限
+        overrides["max_tempo_slowdown"] = args.max_slowdown
+    return overrides  # 交给模块统一校验（未知键/越界都会报 ValueError）
+
+
+def _cmd_loudness_qc(args: argparse.Namespace) -> int:
+    """loudness-qc：响度验收（LUFS/真峰值/LRA），合格退出码 0，不合格 1，参数错 2。"""
+    from viralpipe.mastering import dump_report, format_report, run_loudness_qc  # 延迟导入
+
+    try:
+        from viralpipe.mastering import resolve_targets  # 先按 --preset 打底再叠显式覆盖
+        targets = resolve_targets(_mastering_targets_from_args(args), preset=args.preset)
+        report = run_loudness_qc(args.files, targets=targets, strict=args.strict)  # 执行验收
+    except ValueError as e:  # 未给文件/档位未知/参数越界统一转退出码 2
+        log.error("响度验收参数错误: %s", e)
+        return 2
+    dump_report(report, out=args.out, print_report=args.report)  # 可选落盘两类报告
+    log.info("\n%s", format_report(report))  # 控制台打印可读报告
+    return 0 if report["all_ok"] else 1  # 总开关决定退出码契约
+
+
+def _cmd_loudness_normalize(args: argparse.Namespace) -> int:
+    """loudness-normalize：批量响度归一（闭环回测），全部 PASS 退出码 0，否则 1，参数错 2。"""
+    from viralpipe.mastering import dump_report, format_report, normalize_batch  # 延迟导入
+    from viralpipe.mastering import resolve_targets  # 目标解析
+
+    try:
+        if not args.out_dir and not args.in_place:  # 没给去向直接判参数错
+            raise ValueError("必须指定 --out-dir 或 --in-place 之一")
+        targets = resolve_targets(_mastering_targets_from_args(args), preset=args.preset)
+        result = normalize_batch(args.files, out_dir=args.out_dir, in_place=args.in_place,
+                                 targets=targets)  # 批量归一
+    except ValueError as e:  # 参数/目标/去向冲突统一转退出码 2
+        log.error("响度归一参数错误: %s", e)
+        return 2
+    dump_report(result, out=args.out, print_report=args.report)  # 可选落盘两类报告
+    log.info("\n%s", format_report(result))  # 控制台打印可读报告
+    return 0 if result["ok"] else 1  # 全部 PASS 才算合格
+
+
+def _cmd_tempo_fix(args: argparse.Namespace) -> int:
+    """tempo-fix：保调降速（语速超限才放慢、封顶 15%），全部 OK 退出码 0，否则 1，参数错 2。"""
+    from viralpipe.mastering import apply_tempo_batch, dump_report, format_report  # 延迟导入
+    from viralpipe.mastering import resolve_targets  # 目标解析
+
+    try:
+        targets = resolve_targets(_mastering_targets_from_args(args), preset=args.preset)
+        result = apply_tempo_batch(args.files, args.texts, args.out_dir, targets=targets)  # 批量降速
+    except ValueError as e:  # 段数不齐/目标非法/目录缺失统一转退出码 2
+        log.error("保调降速参数错误: %s", e)
+        return 2
+    dump_report(result, out=args.out, print_report=args.report)  # 可选落盘两类报告
+    log.info("\n%s", format_report(result))  # 控制台打印可读报告
+    return 0 if result["ok"] else 1  # 有超限/失败段即不合格
+
+
 def main(argv: list[str] | None = None) -> int:
     """命令行主入口：argparse 多子命令分发。
 
@@ -631,6 +698,57 @@ def main(argv: list[str] | None = None) -> int:
     p_lq.add_argument("--out", default=None, help="输出 JSON 账本报告路径")
     p_lq.add_argument("--report", default=None, help="输出可读文本账本报告路径")
     p_lq.set_defaults(func=_cmd_ledger_qc)
+
+    # 响度/降速三个子命令共用同一套口径（阶段 17）：档位预设名从模块常量取，避免两处维护
+    from viralpipe.mastering import PLATFORM_PRESETS  # 轻量导入（不拉 PIL）
+
+    def _add_target_args(parser: argparse.ArgumentParser, with_rounds: bool = False,
+                         with_tempo: bool = False) -> None:
+        """给子命令挂上统一的响度/降速口径参数（--preset 打底，显式项覆盖）。"""
+        parser.add_argument("--preset", choices=tuple(PLATFORM_PRESETS), default=None,
+                            help=f"平台档位预设（缺省 short_video：-14 LUFS ±1 / -1.5 dBTP）："
+                                 f"{', '.join(PLATFORM_PRESETS)}")
+        parser.add_argument("--target-lufs", type=float, default=None, help="覆盖目标集成响度（LUFS）")
+        parser.add_argument("--tolerance-lu", type=float, default=None, help="覆盖容差窗口（±LU）")
+        parser.add_argument("--max-true-peak", type=float, default=None, help="覆盖真峰值天花板（dBTP）")
+        if with_rounds:  # 只有归一带闭环轮数
+            parser.add_argument("--max-rounds", type=int, default=None, help="覆盖闭环最多渲染轮数（默认 5）")
+        if with_tempo:  # 只有降速带放慢上限
+            parser.add_argument("--max-slowdown", type=float, default=None,
+                                help="覆盖最多放慢幅度（0.15 = 最多放慢 15%%，倍率下限 0.85）")
+
+    # loudness-qc：响度验收（阶段 17）
+    p_lu = sub.add_parser("loudness-qc",
+                          help="响度验收：LUFS ±容差 / 真峰值天花板 / LRA，合格退出码 0")
+    p_lu.add_argument("--files", nargs="+", required=True, help="待验收音频文件列表（wav/mp3 等）")
+    _add_target_args(p_lu)  # 挂口径参数
+    p_lu.add_argument("--strict", action="store_true", help="警告也算失败（硬门槛）")
+    p_lu.add_argument("--out", default=None, help="输出 JSON 报告路径")
+    p_lu.add_argument("--report", default=None, help="输出可读文本报告路径")
+    p_lu.set_defaults(func=_cmd_loudness_qc)
+
+    # loudness-normalize：两遍 loudnorm + 残差闭环 + 成品回测（阶段 17）
+    p_ln = sub.add_parser("loudness-normalize",
+                          help="响度归一：两遍 loudnorm 闭环修正 + 成品回测回执（-14 LUFS / -1.5 dBTP）")
+    p_ln.add_argument("--files", nargs="+", required=True, help="待归一音频文件列表（wav/mp3/flac/m4a）")
+    p_ln.add_argument("--out-dir", default=None, help="归一成品输出目录（与 --in-place 二选一）")
+    p_ln.add_argument("--in-place", action="store_true",
+                      help="原地替换（只在回测 PASS 时覆盖原件，不合格保留原件）")
+    _add_target_args(p_ln, with_rounds=True)  # 挂口径参数 + 闭环轮数
+    p_ln.add_argument("--out", default=None, help="输出 JSON 回执路径")
+    p_ln.add_argument("--report", default=None, help="输出可读文本回执路径")
+    p_ln.set_defaults(func=_cmd_loudness_normalize)
+
+    # tempo-fix：保调降速（阶段 17）
+    p_tf = sub.add_parser("tempo-fix",
+                          help="保调降速：语速超限用 atempo 放慢（保持音高，封顶 15%%），超限报拆句建议")
+    p_tf.add_argument("--files", nargs="+", required=True, help="配音段音频文件列表（与 --texts 逐段对应）")
+    p_tf.add_argument("--texts", nargs="+", required=True, help="与 --files 逐段对应的口播文案")
+    p_tf.add_argument("--out-dir", required=True, help="降速成品输出目录（只写实际降速的段）")
+    _add_target_args(p_tf, with_tempo=True)  # 挂口径参数 + 放慢上限
+    p_tf.add_argument("--out", default=None, help="输出 JSON 报告路径")
+    p_tf.add_argument("--report", default=None, help="输出可读文本报告路径")
+    p_tf.set_defaults(func=_cmd_tempo_fix)
 
     args = p.parse_args(argv)
     return args.func(args)
