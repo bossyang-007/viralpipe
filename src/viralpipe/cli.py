@@ -359,6 +359,44 @@ def _cmd_narration_qc(args: argparse.Namespace) -> int:
     return 0 if report["all_ok"] else 1  # 总开关决定退出码契约
 
 
+def _cmd_hook_qc(args: argparse.Namespace) -> int:
+    """hook-qc：首屏钩子预算 + 字幕块字数双口径 + 双轨对齐质检（阶段 15）。"""
+    from viralpipe.subtitle import dump_report, format_report, run_hook_qc  # 延迟导入
+
+    text = args.text  # 命令行直接传的口播文案
+    if args.text_file:  # 文案文件优先（UTF-8），读取失败归参数错误
+        try:
+            text = Path(args.text_file).read_text(encoding="utf-8")
+        except OSError as e:
+            log.error("口播文案文件读取失败: %s (%s)", args.text_file, e)
+            return 2
+    timeline, dual_track = None, None  # 时间轴与双轨默认无
+    if args.timeline:  # 时间轴 JSON：支持数组或 {"captions":[...]} 等包装
+        try:
+            timeline = json.loads(Path(args.timeline).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            log.error("时间轴文件读取/解析失败: %s (%s)", args.timeline, e)
+            return 2
+    if args.dual_track:  # 屏幕词/发音词双轨 JSON 数组
+        try:
+            dual_track = json.loads(Path(args.dual_track).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            log.error("双轨文件读取/解析失败: %s (%s)", args.dual_track, e)
+            return 2
+    if text is None and timeline is None and dual_track is None:  # 至少给一项输入
+        log.error("至少提供 --text / --text-file / --timeline / --dual-track 之一")
+        return 2
+    try:
+        report = run_hook_qc(text, timeline=timeline, sidecar=args.sidecar,
+                             dual_track=dual_track, strict=args.strict)
+    except (ValueError, OSError, json.JSONDecodeError) as e:  # 指标/文件/sidecar 错归 2
+        log.error("首屏/字幕质检参数错误: %s", e)
+        return 2
+    dump_report(report, out=args.out, print_report=args.report)  # 可选落盘两类报告
+    log.info("\n%s", format_report(report))  # 控制台打印可读报告
+    return 0 if report["all_ok"] else 1  # 总开关决定退出码契约
+
+
 def main(argv: list[str] | None = None) -> int:
     """命令行主入口：argparse 多子命令分发。
 
@@ -486,6 +524,22 @@ def main(argv: list[str] | None = None) -> int:
     p_nq.add_argument("--out", default=None, help="输出 JSON 质检报告路径")
     p_nq.add_argument("--report", default=None, help="输出可读文本质检报告路径")
     p_nq.set_defaults(func=_cmd_narration_qc)
+
+    # hook-qc：首屏钩子预算 + 字幕块字数双口径 + 双轨对齐（阶段 15）
+    p_hq = sub.add_parser("hook-qc",
+                          help="首句≤5.2s/首画面≤2.5s/最长静止≤5s + 字幕块≤14字双口径质检")
+    p_hq.add_argument("--text", default=None, help="口播文案（整段）")
+    p_hq.add_argument("--text-file", default=None, help="口播文案文件路径（UTF-8）")
+    p_hq.add_argument("--timeline", default=None,
+                      help="字幕时间轴 JSON 路径（数组或含 captions/segments 的对象）")
+    p_hq.add_argument("--sidecar", default=None,
+                      help="edge-tts 字级时间戳 .words.json 路径（有则首句用实测）")
+    p_hq.add_argument("--dual-track", default=None,
+                      help="屏幕词/发音词双轨 JSON 路径：[{text, tts}]")
+    p_hq.add_argument("--strict", action="store_true", help="警告也算失败（硬门槛）")
+    p_hq.add_argument("--out", default=None, help="输出 JSON 质检报告路径")
+    p_hq.add_argument("--report", default=None, help="输出可读文本质检报告路径")
+    p_hq.set_defaults(func=_cmd_hook_qc)
 
     args = p.parse_args(argv)
     return args.func(args)
