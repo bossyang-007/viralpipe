@@ -333,6 +333,32 @@ def _cmd_timeline_check(args: argparse.Namespace) -> int:
     return 0 if report["ok"] else 1
 
 
+def _cmd_narration_qc(args: argparse.Namespace) -> int:
+    """narration-qc：口播文案节奏 + 配音段成品自检，合格退出码 0，不合格 1，参数错 2。"""
+    from viralpipe.narration import dump_report, format_report, run_narration_qc  # 延迟导入
+
+    text = args.text  # 命令行直接传的口播文案
+    if args.text_file:  # 文案文件优先（UTF-8），读取失败归参数错误
+        try:
+            text = Path(args.text_file).read_text(encoding="utf-8")
+        except OSError as e:
+            log.error("口播文案文件读取失败: %s (%s)", args.text_file, e)
+            return 2
+    files = args.audio or None  # 未传音频则只查文案
+    if text is None and not files:  # 两样都没给，明确报参数错误
+        log.error("至少提供 --text / --text-file 或 --audio 之一")
+        return 2
+    try:
+        report = run_narration_qc(text, files, texts=args.audio_texts,
+                                  strict=args.strict)
+    except (ValueError, OSError) as e:  # 文案为空/段数不齐/路径异常统一归 2
+        log.error("口播质检参数错误: %s", e)
+        return 2
+    dump_report(report, out=args.out, print_report=args.report)  # 可选落盘两类报告
+    log.info("\n%s", format_report(report))  # 控制台打印可读报告
+    return 0 if report["all_ok"] else 1  # 总开关决定退出码契约
+
+
 def main(argv: list[str] | None = None) -> int:
     """命令行主入口：argparse 多子命令分发。
 
@@ -446,6 +472,20 @@ def main(argv: list[str] | None = None) -> int:
     p_tc.add_argument("--no-sidecar", action="store_true",
                       help="不加载 .words.json 字级时间戳")
     p_tc.set_defaults(func=_cmd_timeline_check)
+
+    # narration-qc：口播短句节奏 + 配音段成品自检（阶段 14）
+    p_nq = sub.add_parser("narration-qc",
+                          help="口播文案节奏（8–25 字短句）+ 配音段成品自检（削波/空音/突断/语速）")
+    p_nq.add_argument("--text", default=None, help="口播文案（整段）")
+    p_nq.add_argument("--text-file", default=None, help="口播文案文件路径（UTF-8）")
+    p_nq.add_argument("--audio", nargs="*", default=None,
+                      help="配音段音频文件列表（wav/mp3 等 ffmpeg 可解码格式）")
+    p_nq.add_argument("--audio-texts", nargs="*", default=None,
+                      help="与 --audio 逐段对应的口播文本（查每段语速）")
+    p_nq.add_argument("--strict", action="store_true", help="警告也算失败（硬门槛）")
+    p_nq.add_argument("--out", default=None, help="输出 JSON 质检报告路径")
+    p_nq.add_argument("--report", default=None, help="输出可读文本质检报告路径")
+    p_nq.set_defaults(func=_cmd_narration_qc)
 
     args = p.parse_args(argv)
     return args.func(args)
