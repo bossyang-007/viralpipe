@@ -397,6 +397,76 @@ def _cmd_hook_qc(args: argparse.Namespace) -> int:
     return 0 if report["all_ok"] else 1  # 总开关决定退出码契约
 
 
+def _load_ledger_input(path: str, field: str = None):
+    """读取账本输入文件（txt/html/json），可选按字段提取数组里的某一列。
+
+    例如 --config video_config.json --field subtitle 只取每镜字幕做对账，
+    避免旁白与字幕混在一起导致误报。
+
+    :param path: 输入文件路径
+    :param field: 可选字段名（用于 JSON 数组/段列表）
+    :return: 归一化前的原始输入对象
+    """
+    p = Path(path)  # 路径对象
+    try:
+        raw = p.read_text(encoding="utf-8")  # 统一 UTF-8
+        obj = json.loads(raw) if p.suffix.lower() == ".json" else raw
+    except (OSError, ValueError) as e:
+        raise ValueError(f"账本输入读取/解析失败: {p} ({e})") from e
+    if not field:  # 未指定字段，原样返回
+        return obj
+    # 指定字段：从 captions/segments/subtitles 数组或顶层数组里逐项提取
+    if isinstance(obj, dict):  # 兼容包装对象
+        for key in ("captions", "subtitles", "segments", "blocks", "sections"):
+            if isinstance(obj.get(key), list):
+                obj = obj[key]
+                break
+    if isinstance(obj, list):  # 逐项取字段
+        out = []  # 提取结果
+        for item in obj:  # 逐项扫描
+            if isinstance(item, dict) and isinstance(item.get(field), str) and item[field].strip():
+                out.append(item[field].strip())
+            elif isinstance(item, str):  # 纯字符串数组直接保留
+                out.append(item)
+        return out
+    raise ValueError(f"字段 {field} 需要 JSON 数组或含 captions/segments 的对象: {p}")
+
+
+def _cmd_ledger_qc(args: argparse.Namespace) -> int:
+    """ledger-qc：原文块账本逐块对账，合格退出码 0，不合格 1，参数错 2。"""
+    from viralpipe.ledger import dump_report, format_report, run_ledger_qc  # 延迟导入
+
+    try:
+        source = _load_ledger_input(args.source, args.source_field)  # 原文输入
+        targets = {}  # 产物流字典
+        # 各产物流分别读取，可选 --field 抽取指定字段
+        for flag, name in (("narration", "narration"), ("timeline", "subtitles"),
+                           ("spec", "draw"), ("config", "config")):
+            path = getattr(args, flag, None)  # 该流是否提供
+            if path:  # 提供了就读入
+                targets[name] = _load_ledger_input(path, getattr(args, flag + "_field", None))
+        # 允许省略的块 id：逗号分隔，支持按流名指定（流名=id1,id2）
+        omit = None  # 默认无省略
+        if args.omit:  # 解析 --omit
+            omit = {}  # 按流名分字典
+            for part in args.omit.split(";"):  # 分号分不同流
+                if "=" in part:  # 流名=id 列表
+                    stream, ids = part.split("=", 1)
+                    omit[stream.strip()] = {x.strip() for x in ids.split(",") if x.strip()}
+                else:  # 全局 id 列表
+                    ids = {x.strip() for x in part.split(",") if x.strip()}
+                    for key in targets:  # 施加到所有流
+                        omit.setdefault(key, set()).update(ids)
+        report = run_ledger_qc(source, targets, allow_omit=omit,
+                               strict=args.strict)  # 执行对账
+    except ValueError as e:  # 文件/JSON/字段/参数错误统一转退出码 2
+        log.error("账本参数错误: %s", e)
+        return 2
+    dump_report(report, out=args.out, print_report=args.report)  # 可选落盘两类报告
+    log.info("\n%s", format_report(report))  # 控制台打印可读报告
+    return 0 if report["all_ok"] else 1  # 总开关决定退出码契约
+
+
 def main(argv: list[str] | None = None) -> int:
     """命令行主入口：argparse 多子命令分发。
 
@@ -540,6 +610,27 @@ def main(argv: list[str] | None = None) -> int:
     p_hq.add_argument("--out", default=None, help="输出 JSON 质检报告路径")
     p_hq.add_argument("--report", default=None, help="输出可读文本质检报告路径")
     p_hq.set_defaults(func=_cmd_hook_qc)
+
+    # ledger-qc：原文块账本（输入→字幕/口播/图内文字逐块对账防漏字，阶段 16）
+    p_lq = sub.add_parser("ledger-qc",
+                          help="原文块账本：逐块对账防漏字与格式残留，合格退出码 0")
+    p_lq.add_argument("--source", required=True, help="原文输入（txt/html/json）")
+    p_lq.add_argument("--source-field", default=None,
+                      help="原文 JSON 数组里取指定字段（可选）")
+    p_lq.add_argument("--narration", default=None, help="口播/旁白产物文件（txt/json）")
+    p_lq.add_argument("--narration-field", default=None, help="口播 JSON 数组取字段（可选）")
+    p_lq.add_argument("--timeline", default=None, help="字幕时间轴产物文件（json/txt）")
+    p_lq.add_argument("--timeline-field", default=None, help="字幕 JSON 数组取字段（可选）")
+    p_lq.add_argument("--spec", default=None, help="manifest 出图 spec JSON 文件")
+    p_lq.add_argument("--config", default=None, help="视频配置 JSON 文件")
+    p_lq.add_argument("--config-field", default=None,
+                      help="视频配置取字段（如 subtitle 只查字幕）")
+    p_lq.add_argument("--omit", default=None,
+                      help="允许省略的块 id，逗号分隔；可用 流名=id1,id2 分号分隔")
+    p_lq.add_argument("--strict", action="store_true", help="格式残留警告也算失败")
+    p_lq.add_argument("--out", default=None, help="输出 JSON 账本报告路径")
+    p_lq.add_argument("--report", default=None, help="输出可读文本账本报告路径")
+    p_lq.set_defaults(func=_cmd_ledger_qc)
 
     args = p.parse_args(argv)
     return args.func(args)

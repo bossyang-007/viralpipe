@@ -13,10 +13,11 @@
 # 版本升级 0.6.0 → 0.7.0：镜头停留参数化 + 时间轴自动补足（timeline 模块）
 # 版本升级 0.7.0 → 0.8.0：口播节奏与配音段成品自检（narration 模块）
 # 版本升级 0.8.0 → 0.9.0：首屏钩子预算与字幕块字数双口径质检（subtitle 模块）
-__version__ = "0.9.0"
+# 版本升级 0.9.0 → 0.10.0：原文块账本逐块对账防漏字（ledger 模块）
+__version__ = "0.10.0"
 
 # 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
-from . import article, draw, manifest, narration, qc, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
+from . import article, draw, ledger, manifest, narration, qc, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
 
 # 多配色主题候选封面（backlog 落地）：常用入口一层可达
 from .draw import THEME_ORDER, THEME_PRESETS, draw_all_themes, resolve_theme  # noqa: F401
@@ -35,3 +36,6 @@ from .narration import NARRATION_SCHEMA, check_audio, check_script, run_narratio
 
 # 首屏钩子与字幕双口径质检（阶段15）：常用入口一层可达
 from .subtitle import HOOK_SCHEMA, HOOK_BUDGET, check_hook, check_subtitle_blocks, run_hook_qc, split_subtitle  # noqa: F401
+
+# 原文块账本（阶段16）：常用入口一层可达
+from .ledger import LEDGER_SCHEMA, LEDGER_METRICS, as_blocks, as_chunks, reconcile, run_ledger_qc  # noqa: F401
