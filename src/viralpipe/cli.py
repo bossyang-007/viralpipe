@@ -534,6 +534,38 @@ def _cmd_tempo_fix(args: argparse.Namespace) -> int:
     return 0 if result["ok"] else 1  # 有超限/失败段即不合格
 
 
+def _cmd_bgm_mix(args: argparse.Namespace) -> int:
+    """bgm-mix：旁白 + 配乐闪避混音（成品回测），PASS 退出码 0，FAIL 1，参数错 2。"""
+    from viralpipe.mixing import dump_report, format_report, mix_file  # 延迟导入
+    from viralpipe.mastering import resolve_targets  # 归一目标解析
+
+    overrides = {}  # 只收集显式传入的混音参数
+    # 逐项把 CLI 开关映射到 MIX_DEFAULTS 的键名（未传的开关保持 None，由 resolve_mix_options 忽略）
+    mapping = {
+        "bgm_gain_db": args.bgm_gain_db, "duck_ratio": args.duck_ratio,
+        "duck_threshold": args.duck_threshold, "duck_attack_ms": args.duck_attack_ms,
+        "duck_release_ms": args.duck_release_ms, "fade_in_sec": args.fade_in,
+        "fade_out_sec": args.fade_out, "voice_gain_db": args.voice_gain_db,
+        "max_lufs_shift_lu": args.max_lufs_shift,
+    }
+    for key, value in mapping.items():  # 只收集非 None
+        if value is not None:
+            overrides[key] = value
+    try:
+        targets = None  # 未开归一不需要目标
+        if args.normalize:  # 开了归一：按预设打底 + 显式覆盖解析响度目标
+            targets = resolve_targets(_mastering_targets_from_args(args), preset=args.preset)
+        receipt = mix_file(args.voice, args.bgm, args.out_file, options=overrides,
+                           duck=not args.no_duck, loop=not args.no_loop,
+                           normalize=args.normalize, targets=targets)
+    except ValueError as e:  # 文件缺失/路径冲突/参数越界/渲染失败统一转退出码 2
+        log.error("配乐混音参数或渲染错误: %s", e)
+        return 2
+    dump_report(receipt, out=args.out, print_report=args.report)  # 可选落盘两类回执
+    log.info("\n%s", format_report(receipt))  # 控制台打印可读回执
+    return 0 if receipt["ok"] else 1  # 总开关决定退出码契约
+
+
 def main(argv: list[str] | None = None) -> int:
     """命令行主入口：argparse 多子命令分发。
 
@@ -749,6 +781,29 @@ def main(argv: list[str] | None = None) -> int:
     p_tf.add_argument("--out", default=None, help="输出 JSON 报告路径")
     p_tf.add_argument("--report", default=None, help="输出可读文本报告路径")
     p_tf.set_defaults(func=_cmd_tempo_fix)
+
+    # bgm-mix：旁白 + 配乐闪避混音（阶段 18）
+    p_mx = sub.add_parser("bgm-mix",
+                          help="配乐闪避混音：旁白+配乐→侧链压缩自动压低配乐，输出成品与回执")
+    p_mx.add_argument("--voice", required=True, help="旁白音频路径（wav/mp3/flac/m4a）")
+    p_mx.add_argument("--bgm", required=True, help="配乐音频路径（短于旁白自动循环铺满）")
+    p_mx.add_argument("--out-file", dest="out_file", required=True, help="成品输出路径（后缀决定编码）")
+    p_mx.add_argument("--bgm-gain-db", type=float, default=None, help="配乐基准衰减 dB（默认 -18）")
+    p_mx.add_argument("--duck-ratio", type=float, default=None, help="闪避压缩比（默认 6；1 退化为静态铺底）")
+    p_mx.add_argument("--duck-threshold", type=float, default=None, help="侧链触发阈值线性幅度（默认 0.05）")
+    p_mx.add_argument("--duck-attack-ms", type=float, default=None, help="闪避起动时间 ms（默认 20）")
+    p_mx.add_argument("--duck-release-ms", type=float, default=None, help="闪避释放时间 ms（默认 300）")
+    p_mx.add_argument("--fade-in", type=float, default=None, help="配乐淡入秒（默认 0.5）")
+    p_mx.add_argument("--fade-out", type=float, default=None, help="配乐淡出秒（默认 1.5）")
+    p_mx.add_argument("--voice-gain-db", type=float, default=None, help="旁白增益 dB（默认 0）")
+    p_mx.add_argument("--max-lufs-shift", type=float, default=None, help="响度偏移告警线 LU（默认 2.0）")
+    p_mx.add_argument("--no-duck", action="store_true", help="关闭侧链闪避（静态配乐铺底）")
+    p_mx.add_argument("--no-loop", action="store_true", help="配乐短于旁白时不循环铺满（默认循环）")
+    p_mx.add_argument("--normalize", action="store_true", help="混完接响度归一闭环（-14 LUFS 口径）")
+    _add_target_args(p_mx)  # 复用响度口径参数（--preset/--target-lufs 等，仅 --normalize 时生效）
+    p_mx.add_argument("--out", default=None, help="输出 JSON 回执路径")
+    p_mx.add_argument("--report", default=None, help="输出可读文本回执路径")
+    p_mx.set_defaults(func=_cmd_bgm_mix)
 
     args = p.parse_args(argv)
     return args.func(args)

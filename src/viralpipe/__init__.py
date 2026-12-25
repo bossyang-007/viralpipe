@@ -15,10 +15,11 @@
 # 版本升级 0.8.0 → 0.9.0：首屏钩子预算与字幕块字数双口径质检（subtitle 模块）
 # 版本升级 0.9.0 → 0.10.0：原文块账本逐块对账防漏字（ledger 模块）
 # 版本升级 0.10.0 → 0.11.0：音频母带——响度归一闭环 + 保调降速 + 成品回测回执（mastering 模块）
-__version__ = "0.11.0"
+# 版本升级 0.11.0 → 0.12.0：配乐闪避混音——旁白+配乐侧链压缩自动压低配乐 + 成品回执（mixing 模块）
+__version__ = "0.12.0"
 
 # 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
-from . import article, draw, ledger, manifest, mastering, narration, qc, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
+from . import article, draw, ledger, manifest, mastering, mixing, narration, qc, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
 
 # 多配色主题候选封面（backlog 落地）：常用入口一层可达
 from .draw import THEME_ORDER, THEME_PRESETS, draw_all_themes, resolve_theme  # noqa: F401
@@ -46,4 +47,10 @@ from .mastering import (  # noqa: F401
     LOUDNESS_SCHEMA, LOUDNESS_TARGETS, PLATFORM_PRESETS, TEMPO_SCHEMA,
     apply_tempo_batch, change_tempo, measure_loudness, normalize_batch,
     normalize_file, plan_tempo, run_loudness_qc,
+)
+
+# 配乐闪避混音（阶段18）：常用入口一层可达
+from .mixing import (  # noqa: F401
+    MIX_DEFAULTS, MIX_SCHEMA, build_filter_graph, mix_file,
+    resolve_mix_options,
 )
