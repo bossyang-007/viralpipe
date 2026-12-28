@@ -16,7 +16,8 @@
 # 版本升级 0.9.0 → 0.10.0：原文块账本逐块对账防漏字（ledger 模块）
 # 版本升级 0.10.0 → 0.11.0：音频母带——响度归一闭环 + 保调降速 + 成品回测回执（mastering 模块）
 # 版本升级 0.11.0 → 0.12.0：配乐闪避混音——旁白+配乐侧链压缩自动压低配乐 + 成品回执（mixing 模块）
-__version__ = "0.12.0"
+# 版本升级 0.12.0 → 0.13.0：混音封装回视频——视频流原样拷贝 + AAC 音轨 + 原子替换与音画回测
+__version__ = "0.13.0"
 
 # 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
 from . import article, draw, ledger, manifest, mastering, mixing, narration, qc, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
@@ -51,6 +52,6 @@ from .mastering import (  # noqa: F401
 
 # 配乐闪避混音（阶段18）：常用入口一层可达
 from .mixing import (  # noqa: F401
-    MIX_DEFAULTS, MIX_SCHEMA, build_filter_graph, mix_file,
-    resolve_mix_options,
+    MIX_DEFAULTS, MIX_SCHEMA, MUX_SCHEMA, build_filter_graph, mix_file,
+    mux_file, resolve_mix_options,
 )

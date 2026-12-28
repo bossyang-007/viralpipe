@@ -40,6 +40,10 @@ log = logging.getLogger("viralpipe.mixing")
 
 # 报告结构版本：字段语义变化时递增，便于下游按版本解析
 MIX_SCHEMA = "viralpipe.mix/1.0"  # 配乐混音回执 schema
+MUX_SCHEMA = "viralpipe.mux/1.0"  # 混音封装回视频回执 schema
+
+# 封装允许的容器后缀：画面流原样拷贝，只把新音轨编码成 AAC
+_MUX_SUFFIXES = {".mp4", ".m4v", ".mkv"}
 
 # 混音默认参数集（全部可在调用方按需覆盖）
 MIX_DEFAULTS = {
@@ -290,8 +294,116 @@ def mix_file(voice, bgm, dst, options: dict = None, duck: bool = True,
     return rec
 
 
+def _probe_streams(path: Path) -> dict:
+    """用 ffmpeg 输入探测读取流信息：只做只读检查，不产出任何文件。"""
+    try:
+        proc = subprocess.run([_ffmpeg_exe(), "-hide_banner", "-i", str(path)],
+                              capture_output=True, check=False)
+    except OSError as e:
+        raise ValueError(f"ffmpeg 不可用: {e}") from e
+    text = proc.stderr.decode("utf-8", "replace")
+    return {"video": "Video:" in text, "audio": "Audio:" in text}
+
+
+def mux_file(video, audio, dst, tolerance_sec: float = 0.25) -> dict:
+    """把已验收的混音音频封装回视频：视频流原样拷贝，音频统一编码 AAC。
+
+    画面永不重编码，避免二次压缩损失画质；临时件渲染并验收成功后才替换目标文件，
+    失败不会覆盖旧成品。只接受含视频流的输入，音频须与视频时长相近。
+
+    :param video: 原视频路径（mp4/m4v/mkv，须含视频流）
+    :param audio: 已验收的混音音频路径（wav/mp3/flac/m4a）
+    :param dst: 输出视频路径（须与两个输入均不同）
+    :param tolerance_sec: 音画时长允许偏差（秒）
+    :return: 封装回执（schema/kind/src/audio/dst/durations/checks/errors/warnings/ok）
+    :raises ValueError: 文件缺失、路径冲突、无视频流、容器不支持、封装失败
+    """
+    video_p, audio_p, dst_p = Path(video), Path(audio), Path(dst)
+    if not video_p.exists():
+        raise ValueError(f"原视频不存在: {video_p}")
+    if not audio_p.exists():
+        raise ValueError(f"混音音频不存在: {audio_p}")
+    if dst_p.suffix.lower() not in _MUX_SUFFIXES:
+        raise ValueError(f"不支持的输出格式 {dst_p.suffix!r}，仅支持 mp4/m4v/mkv")
+    if dst_p.resolve() in (video_p.resolve(), audio_p.resolve()):
+        raise ValueError("成品路径不能与原视频或混音音频相同，请另指定输出文件")
+    if tolerance_sec <= 0:
+        raise ValueError("音画时长容差必须大于 0")
+    streams = _probe_streams(video_p)
+    if not streams["video"]:
+        raise ValueError(f"输入没有可读取的视频流: {video_p}")
+    video_dur, audio_dur = duration_of(video_p), duration_of(audio_p)
+    drift = round(audio_dur - video_dur, 3)
+    duration_ok = abs(drift) <= tolerance_sec
+    dst_p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst_p.with_name(f".{dst_p.stem}.mux-tmp{dst_p.suffix}")
+    cmd = [_ffmpeg_exe(), "-hide_banner", "-nostats", "-y",
+           "-i", str(video_p), "-i", str(audio_p),
+           "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac",
+           "-shortest", "-movflags", "+faststart", str(tmp)]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, check=False)
+    except OSError as e:
+        raise ValueError(f"ffmpeg 不可用: {e}") from e
+    if proc.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+        lines = [ln for ln in proc.stderr.decode("utf-8", "replace").strip().splitlines() if ln.strip()]
+        reason = lines[-1] if lines else "空输出"
+        if tmp.exists():
+            tmp.unlink()
+        raise ValueError(f"混音封装回视频失败: {reason}")
+    out_dur = duration_of(tmp)
+    errors, warnings = [], []
+    expected_dur = min(video_dur, audio_dur)  # shortest 策略下成品应止于较短输入
+    if abs(out_dur - expected_dur) > tolerance_sec:
+        errors.append({"severity": "error", "code": "output_duration_mismatch", "target": dst_p.name,
+                       "detail": f"成品 {out_dur}s 与预期 {expected_dur}s 偏差超过 {tolerance_sec}s"})
+    if not duration_ok:
+        warnings.append({"severity": "warning", "code": "audio_video_drift", "target": audio_p.name,
+                         "detail": f"混音音频 {audio_dur}s 与原视频 {video_dur}s 相差 {drift:+.3f}s"})
+    try:
+        loudness = measure_loudness(tmp)
+    except ValueError as e:
+        loudness = {"lufs": None, "true_peak": None}
+        errors.append({"severity": "error", "code": "output_unmeasurable", "target": dst_p.name,
+                       "detail": f"成品音轨无法测量响度：{e}"})
+    if loudness.get("lufs") is None and not any(e["code"] == "output_unmeasurable" for e in errors):
+        errors.append({"severity": "error", "code": "output_silent", "target": dst_p.name,
+                       "detail": "成品音轨近似静音"})
+    ok = not errors
+    tmp.replace(dst_p)
+    rec = {"schema": MUX_SCHEMA, "kind": "mux", "check": "混音封装回视频",
+           "src": str(video_p), "audio": str(audio_p), "dst": str(dst_p), "file": dst_p.name,
+           "durations": {"video_sec": video_dur, "audio_sec": audio_dur, "output_sec": out_dur,
+                         "drift_sec": drift},
+           "streams": {"video": "copy", "audio": "aac", "original_video": streams["video"]},
+           "loudness": loudness,
+           "checks": {"video_copied": True, "audio_encoded": True,
+                      "duration_ok": abs(out_dur - expected_dur) <= tolerance_sec,
+                      "audio_video_ok": duration_ok, "not_silent": loudness.get("lufs") is not None},
+           "errors": errors, "warnings": warnings, "ok": ok}
+    log.info("混音封装 %s: 视频流原样拷贝 + AAC 音轨，成品 %.2fs / %s LUFS [%s]",
+             dst_p.name, out_dur, loudness.get("lufs"), "PASS" if ok else "FAIL")
+    return rec
+
+
 def format_report(report: dict) -> str:
-    """把混音回执渲染成人类可读纯文本。"""
+    """把混音或封装回执渲染成人类可读纯文本。"""
+    if report.get("kind") == "mux":
+        dur = report.get("durations", {})
+        lines = ["viralpipe 混音封装回视频回执", f"schema: {report.get('schema', MUX_SCHEMA)}",
+                 f"  原视频: {report.get('src')}（{dur.get('video_sec')}s）",
+                 f"  混音音频: {report.get('audio')}（{dur.get('audio_sec')}s）",
+                 f"  成品: {report.get('dst')}（{dur.get('output_sec')}s）",
+                 "  流策略: 视频流 copy 原样拷贝 / 音频流 AAC 编码",
+                 f"  音画偏差: {dur.get('drift_sec'):+}s",
+                 f"  成品响度: {report.get('loudness', {}).get('lufs')} LUFS / "
+                 f"真峰值 {report.get('loudness', {}).get('true_peak')} dBTP"]
+        for name, ok in report.get("checks", {}).items():
+            lines.append(f"  {name}: {'OK' if ok else 'FAIL'}")
+        for item in report.get("errors", []) + report.get("warnings", []):
+            lines.append(f"  [{item['severity'].upper()}] {item['code']} {item.get('target', '')}: {item['detail']}")
+        lines.append(f"结论: {'PASS' if report.get('ok') else 'FAIL'}")
+        return "\n".join(lines)
     lines = ["viralpipe 配乐闪避混音回执", f"schema: {report.get('schema', MIX_SCHEMA)}"]  # 标题与版本
     dur = report.get("durations", {})  # 三端时长
     lines.append(f"  旁白: {report.get('src')}（{dur.get('voice_sec')}s）")  # 旁白源

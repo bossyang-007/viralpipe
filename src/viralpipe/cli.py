@@ -566,6 +566,19 @@ def _cmd_bgm_mix(args: argparse.Namespace) -> int:
     return 0 if receipt["ok"] else 1  # 总开关决定退出码契约
 
 
+def _cmd_mux_video(args: argparse.Namespace) -> int:
+    """mux-video：混音音频封装回视频（视频流不重编码），退出码 0/1/2。"""
+    from viralpipe.mixing import dump_report, format_report, mux_file
+    try:
+        receipt = mux_file(args.video, args.audio, args.out_file, tolerance_sec=args.tolerance)
+    except ValueError as e:
+        log.error("混音封装参数或渲染错误: %s", e)
+        return 2
+    dump_report(receipt, out=args.out, print_report=args.report)
+    log.info("\n%s", format_report(receipt))
+    return 0 if receipt["ok"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     """命令行主入口：argparse 多子命令分发。
 
@@ -804,6 +817,16 @@ def main(argv: list[str] | None = None) -> int:
     p_mx.add_argument("--out", default=None, help="输出 JSON 回执路径")
     p_mx.add_argument("--report", default=None, help="输出可读文本回执路径")
     p_mx.set_defaults(func=_cmd_bgm_mix)
+
+    # mux-video：混音封装回视频（阶段 19，画面不重编码）
+    p_mux = sub.add_parser("mux-video", help="混音音频封装回视频：视频流原样拷贝，音频编码 AAC")
+    p_mux.add_argument("--video", required=True, help="原视频路径（须含视频流，mp4/m4v/mkv）")
+    p_mux.add_argument("--audio", required=True, help="已验收的混音音频路径")
+    p_mux.add_argument("--out-file", dest="out_file", required=True, help="输出视频路径（mp4/m4v/mkv）")
+    p_mux.add_argument("--tolerance", type=float, default=0.25, help="音画时长允许偏差秒数（默认 0.25）")
+    p_mux.add_argument("--out", default=None, help="输出 JSON 回执路径")
+    p_mux.add_argument("--report", default=None, help="输出可读文本回执路径")
+    p_mux.set_defaults(func=_cmd_mux_video)
 
     args = p.parse_args(argv)
     return args.func(args)
