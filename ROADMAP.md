@@ -97,6 +97,8 @@
 
 - 2026-12-28（阶段 19 轮）自查：开跑 `git status --short` 为空、`git log c32fa09..HEAD` 无新提交 → 上次产物（阶段 18 mixing + 0.12.0）未被人工修正，无遗留缺陷。本轮开发/测试期即时修正两处（非遗留，均已落定并测试覆盖）：① 短音轨经 `-shortest` 截齐后，初版仍按原视频全长验收导致误报 output_duration_mismatch，改为按 `min(video_dur, audio_dur)` 预期时长验收，音画漂移本身保留 warning；② 失败保护测试 monkeypatch 了全局 subprocess.run，误伤 duration_of 的解码探测，改为只拦截带 `-map` 的封装命令，确保真正验证「渲染失败旧成品不动 + 临时件清理」。
 
+- 2026-12-28（阶段 19 轮）三端同步：gitee + GitHub head 均 538fd10（GitHub 首发 Connection was reset，重试即通）；PyPI 0.13.0 构建 twine check PASSED + 上传成功 https://pypi.org/project/viralpipe/0.13.0/。构建仅有 setuptools license TOML 表弃用警告（截止 2027-02-18），不影响本轮发布，后续改为 SPDX 字符串。
+
 ## 备注
 
 - 公众号直发凭据已全部实测打通（2026-12-20）：AppID `wx4f03327e594e30d5`、appsecret 存用户级环境变量（严禁入库硬编码），IP 白名单已放行 36.21.224.183（宽带重拨换 IP 需重加）；真实三步流水实测通过，草稿箱直发能力闭环。
