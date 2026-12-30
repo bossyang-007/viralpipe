@@ -17,10 +17,11 @@
 # 版本升级 0.10.0 → 0.11.0：音频母带——响度归一闭环 + 保调降速 + 成品回测回执（mastering 模块）
 # 版本升级 0.11.0 → 0.12.0：配乐闪避混音——旁白+配乐侧链压缩自动压低配乐 + 成品回执（mixing 模块）
 # 版本升级 0.12.0 → 0.13.0：混音封装回视频——视频流原样拷贝 + AAC 音轨 + 原子替换与音画回测
-__version__ = "0.13.0"
+# 版本升级 0.13.0 → 0.14.0：照片角落出镜——音频能量驱动口型/声波与字幕同步（avatar 模块）
+__version__ = "0.14.0"
 
 # 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
-from . import article, draw, ledger, manifest, mastering, mixing, narration, qc, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
+from . import article, avatar, draw, ledger, manifest, mastering, mixing, narration, qc, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
 
 # 多配色主题候选封面（backlog 落地）：常用入口一层可达
 from .draw import THEME_ORDER, THEME_PRESETS, draw_all_themes, resolve_theme  # noqa: F401
@@ -54,4 +55,10 @@ from .mastering import (  # noqa: F401
 from .mixing import (  # noqa: F401
     MIX_DEFAULTS, MIX_SCHEMA, MUX_SCHEMA, build_filter_graph, mix_file,
     mux_file, resolve_mix_options,
+)
+
+# 照片角落出镜（阶段20）：音频能量驱动口型/声波与字幕同步
+from .avatar import (  # noqa: F401
+    AVATAR_DEFAULTS, AVATAR_SCHEMA, CORNERS, MODES, audio_envelope,
+    load_photo, overlay_avatar, resolve_avatar_options,
 )

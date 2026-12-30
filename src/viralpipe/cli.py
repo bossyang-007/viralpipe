@@ -579,6 +579,23 @@ def _cmd_mux_video(args: argparse.Namespace) -> int:
     return 0 if receipt["ok"] else 1
 
 
+def _cmd_avatar(args: argparse.Namespace) -> int:
+    """avatar：照片角落出镜（音频能量驱动口型/声波），退出码 0/1/2。"""
+    from viralpipe.avatar import dump_report, format_report, overlay_avatar
+    opts = {"corner": args.corner, "mode": args.mode, "shape": args.shape,
+            "size_ratio": args.size_ratio, "fps": args.fps,
+            "mouth_x": args.mouth_x, "mouth_y": args.mouth_y, "mouth_scale": args.mouth_scale}
+    try:
+        rec = overlay_avatar(args.video, args.photo, args.out_file, options=opts,
+                             probe_only=args.probe)
+    except ValueError as e:
+        log.error("照片出镜参数或渲染错误: %s", e)
+        return 2
+    dump_report(rec, out=args.out, print_report=args.report)
+    log.info("\n%s", format_report(rec))
+    return 0 if rec["ok"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     """命令行主入口：argparse 多子命令分发。
 
@@ -827,6 +844,24 @@ def main(argv: list[str] | None = None) -> int:
     p_mux.add_argument("--out", default=None, help="输出 JSON 回执路径")
     p_mux.add_argument("--report", default=None, help="输出可读文本回执路径")
     p_mux.set_defaults(func=_cmd_mux_video)
+
+    # avatar：照片角落出镜（阶段 20）
+    p_av = sub.add_parser("avatar", help="上传照片在视频角落出镜，口型/声波随音轨能量同步")
+    p_av.add_argument("--video", required=True, help="已成片 mp4（音轨与字幕同源）")
+    p_av.add_argument("--photo", required=True, help="用户照片路径（PNG/JPG/WebP）")
+    p_av.add_argument("--out-file", dest="out_file", default=None, help="输出 mp4（缺省覆盖原视频，失败不损坏原件）")
+    p_av.add_argument("--corner", choices=["top_left", "top_right", "bottom_left", "bottom_right"], default=None)
+    p_av.add_argument("--mode", choices=["mouth", "wave"], default=None, help="mouth=口型+声波，wave=仅声波")
+    p_av.add_argument("--shape", choices=["rounded", "circle"], default=None)
+    p_av.add_argument("--size-ratio", dest="size_ratio", type=float, default=None, help="头像边长占画面高度比例（默认 0.20）")
+    p_av.add_argument("--fps", type=int, default=None, help="动效帧率（默认 12）")
+    p_av.add_argument("--mouth-x", dest="mouth_x", type=float, default=None, help="嘴部锚点 X（0.1~0.9，默认 0.5）")
+    p_av.add_argument("--mouth-y", dest="mouth_y", type=float, default=None, help="嘴部锚点 Y（0.1~0.9，默认 0.72）")
+    p_av.add_argument("--mouth-scale", dest="mouth_scale", type=float, default=None, help="口型开合幅度倍率（默认 1.0）")
+    p_av.add_argument("--probe", action="store_true", help="只统计音轨能量与帧数，不渲染")
+    p_av.add_argument("--out", default=None, help="输出 JSON 回执路径")
+    p_av.add_argument("--report", default=None, help="输出可读文本回执路径")
+    p_av.set_defaults(func=_cmd_avatar)
 
     args = p.parse_args(argv)
     return args.func(args)

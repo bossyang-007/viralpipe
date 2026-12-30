@@ -26,6 +26,8 @@ APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web"
 # 产物目录：用户目录下 desktop_out（不写 exe 同级，避免只读/权限问题）
 OUT_DIR = Path.home() / "desktop_out"
+# 用户上传的照片头像目录（放产物目录下，预览走同一安全文件路由）
+AVATAR_DIR = OUT_DIR / "avatars"
 
 
 def datetime_now_stamp() -> str:
@@ -96,6 +98,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/voices":
             self._send_json(self._api_voices())
             return
+        # 已上传照片头像列表：供视频生成时下拉选择
+        if path == "/api/avatars":
+            self._send_json(self._api_avatars())
+            return
         # 本地文件播放：/file?path=...（仅允许 desktop_out 目录，防越权读文件）
         if path == "/file":
             self._serve_file()
@@ -137,6 +143,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = self._api_voices_delete(body)
             elif path == "/api/voices/enroll":
                 result = self._api_voices_enroll(body)
+            elif path == "/api/avatars/upload":
+                result = self._api_avatar_upload(body)
             elif path == "/api/video":
                 result = self._api_video(body)
             else:
@@ -307,6 +315,37 @@ class Handler(BaseHTTPRequestHandler):
                  ".mp4": "video/mp4", ".png": "image/png"}.get(ext, "application/octet-stream")
         self._send(200, target.read_bytes(), ctype)
 
+    def _api_avatars(self) -> dict:
+        """列出已上传的照片头像（按修改时间倒序，供前端下拉框渲染）。"""
+        AVATAR_DIR.mkdir(parents=True, exist_ok=True)
+        files = sorted(AVATAR_DIR.glob("*.png"), key=lambda p: p.stat().st_mtime, reverse=True)
+        return {"ok": True, "avatars": [{"id": p.stem, "name": p.stem, "file": str(p)} for p in files]}
+
+    def _api_avatar_upload(self, body: dict) -> dict:
+        """上传照片：接收 data URL base64，校验图片与合规声明后落盘 PNG。"""
+        import base64
+        from viralpipe.avatar import load_photo
+        raw = str(body.get("image_base64", "")).strip()
+        if not raw or "base64," not in raw:
+            return {"ok": False, "error": "请先选择照片"}
+        if not body.get("consent"):
+            return {"ok": False, "error": "请勾选合规声明（仅使用本人照片或已获授权的照片）"}
+        name = str(body.get("name", "")).strip() or "照片头像"
+        try:
+            data = base64.b64decode(raw.split("base64,", 1)[1], validate=True)
+            if len(data) > 8 * 1024 * 1024:
+                return {"ok": False, "error": "照片不能超过 8MB"}
+            AVATAR_DIR.mkdir(parents=True, exist_ok=True)
+            import io
+            photo = load_photo(io.BytesIO(data), face_focus_y=float(body.get("face_focus_y", 0.32)))
+            safe = "".join(c for c in name if c.isalnum() or c in "-_")[:24] or "avatar"
+            out = AVATAR_DIR / f"{safe}-{datetime_now_stamp()}.png"
+            photo.save(out)
+        except Exception as e:
+            return {"ok": False, "error": f"照片解析失败：{e}"}
+        log.info("照片头像已保存：%s", out)
+        return {"ok": True, "avatar": {"id": out.stem, "name": out.stem, "file": str(out)}}
+
     def _api_video(self, body: dict) -> dict:
         """生成视频：标题 + 旁白段落 + 音色 ID → 带配音字幕 mp4。"""
         from viralpipe.quick_video import build_video
@@ -323,7 +362,13 @@ class Handler(BaseHTTPRequestHandler):
         log.info("生成视频：%s（%d 段，音色 %s）", title, len(narrations), profile["name"])
         try:
             OUT_DIR.mkdir(parents=True, exist_ok=True)
-            mp4 = build_video(title, narrations, vid, OUT_DIR)
+            # 可选照片角落出镜：avatar_id 或 avatar_path 二选一
+            avatar = body.get("avatar_path") or None
+            if body.get("avatar_id"):
+                avatar = AVATAR_DIR / f"{body['avatar_id']}.png"
+            mp4 = build_video(title, narrations, vid, OUT_DIR,
+                              avatar=str(avatar) if avatar else None,
+                              avatar_options=body.get("avatar_options") or None)
         except Exception as e:  # 视频链路长，任何异常都明确回传，不崩服务
             log.exception("视频生成失败")
             return {"ok": False, "error": f"视频生成失败：{e}"}

@@ -124,16 +124,53 @@ audio { width: 100%; margin-top: 8px; }
   <input id="videoTitle" placeholder="如：一句话做个3D网页">
   <label>旁白步骤（每行一段，会逐段配音）</label>
   <textarea id="videoNarration" placeholder="大家好，今天教你一句话做个3D网页。&#10;第一步，打开工具。&#10;第二步，输入你的想法。">大家好，今天教你一句话做个3D网页。&#10;第一步，打开工具。&#10;第二步，输入你的想法。</textarea>
+  <div class="row">
+    <div>
+      <label>角落出镜照片（可不选）</label>
+      <select id="avatarSelect"><option value="">不添加照片头像</option></select>
+    </div>
+    <div>
+      <label>出现位置</label>
+      <select id="avatarCorner">
+        <option value="top_right">右上角（推荐）</option>
+        <option value="top_left">左上角</option>
+        <option value="bottom_left">左下角</option>
+        <option value="bottom_right">右下角</option>
+      </select>
+    </div>
+    <div>
+      <label>动效模式</label>
+      <select id="avatarMode">
+        <option value="mouth">口型开合 + 声波</option>
+        <option value="wave">仅声波（保留原脸）</option>
+      </select>
+    </div>
+  </div>
   <button onclick="doVideo()">生成视频（当前音色：<span id="videoVoiceName">晓晓</span>）</button>
   <div class="result" id="videoResult"></div>
   <div id="videoBox"></div>
-  <div class="notice">视频生成较慢（几十秒到几分钟），请耐心等待；克隆音色需先到「② 音色库」确认就绪。</div>
+  <div class="notice">视频生成较慢（几十秒到几分钟），请耐心等待；克隆音色需先到「② 音色库」确认就绪。照片出镜按成片音轨能量驱动口型节奏，与字幕、声音同源同步；这是确定性节奏同步，非音素级 AI 换脸唇形。</div>
+</section>
+
+<!-- 功能六：照片头像上传 -->
+<section class="card">
+  <h2>⑥ 上传照片 · 视频角落出镜</h2>
+  <p><small>上传一张正面清晰照片，生成视频时可从「⑤」的下拉框选择，头像会出现在角落，口型开合与声波随旁白节奏同步。</small></p>
+  <label>照片名字（可选）</label>
+  <input id="avatarName" placeholder="如：老杨证件照">
+  <label style="margin-top:12px;">选择照片（PNG / JPG / WebP，≤8MB）</label>
+  <input type="file" id="avatarFile" accept="image/png,image/jpeg,image/webp">
+  <div id="avatarPreview" style="margin-top:10px;"></div>
+  <label style="margin-top:12px;"><input type="checkbox" id="avatarConsent" style="width:auto;margin-right:8px;">我确认这是本人照片或已获书面授权（合规要求）</label>
+  <button onclick="uploadAvatar()">上传并保存照片头像</button>
+  <div class="result" id="avatarResult"></div>
 </section>
 
 </main>
 <script>
 // ============ 全局状态 ============
 var voices = [];          // 音色库列表
+var avatars = [];         // 照片头像列表
 var currentVoice = 'xiaoxiao';  // 当前选中音色 ID
 var mediaRecorder = null; // 录音器
 var audioChunks = [];     // 录音数据块
@@ -331,19 +368,74 @@ async function enrollVoice() {
   } catch(e) { show('enrollResult', false, '请求失败：' + e); }
 }
 
+// ============ ⑥ 照片头像上传与列表 ============
+async function loadAvatars() {
+  try {
+    var r = await fetch('/api/avatars');
+    var res = await r.json();
+    if (!res.ok) return;
+    avatars = res.avatars;
+    var sel = document.getElementById('avatarSelect');
+    var prev = sel.value;
+    sel.innerHTML = '<option value="">不添加照片头像</option>';
+    avatars.forEach(function(a) {
+      var opt = document.createElement('option');
+      opt.value = a.id;
+      opt.textContent = a.name;
+      sel.appendChild(opt);
+    });
+    sel.value = prev;
+  } catch(e) { /* 列表加载失败不阻塞主流程 */ }
+}
+
+async function uploadAvatar() {
+  var file = document.getElementById('avatarFile').files[0];
+  if (!file) { show('avatarResult', false, '✗ 请先选择照片'); return; }
+  if (!document.getElementById('avatarConsent').checked) {
+    show('avatarResult', false, '✗ 请勾选合规声明（仅使用本人照片或已获授权的照片）'); return;
+  }
+  var name = document.getElementById('avatarName').value.trim();
+  show('avatarResult', true, '正在处理照片…');
+  var reader = new FileReader();
+  reader.onloadend = async function() {
+    try {
+      var res = await post('/api/avatars/upload', {
+        name: name, image_base64: reader.result, consent: true
+      });
+      if (!res.ok) { show('avatarResult', false, '✗ ' + res.error); return; }
+      document.getElementById('avatarPreview').innerHTML =
+        '<img src="/file?path=' + encodeURIComponent(res.avatar.file) + '" style="width:96px;height:96px;border-radius:14px;object-fit:cover;border:2px solid #fff;box-shadow:0 2px 8px #0002;">';
+      show('avatarResult', true, '✓ 照片已保存：' + res.avatar.name + '\n可在「⑤ 生成视频」中选择它出镜。');
+      document.getElementById('avatarName').value = '';
+      await loadAvatars();
+      document.getElementById('avatarSelect').value = res.avatar.id;
+    } catch(e) { show('avatarResult', false, '请求失败：' + e); }
+  };
+  reader.readAsDataURL(file);
+}
+
 // ============ ⑤ 生成视频 ============
 async function doVideo() {
   var title = document.getElementById('videoTitle').value.trim();
   var lines = document.getElementById('videoNarration').value.split('\n').map(function(s){return s.trim();}).filter(Boolean);
   if (!title) { show('videoResult', false, '✗ 请填视频标题'); return; }
   if (!lines.length) { show('videoResult', false, '✗ 请填旁白步骤'); return; }
+  var avatarId = document.getElementById('avatarSelect').value;
   show('videoResult', true, '正在生成视频，请稍候（几十秒到几分钟）…');
   try {
-    var res = await post('/api/video', {
+    var body = {
       title: title, voice_id: currentVoice, narrations: lines, size: document.getElementById('size').value
-    });
+    };
+    if (avatarId) {
+      body.avatar_id = avatarId;
+      body.avatar_options = {
+        corner: document.getElementById('avatarCorner').value,
+        mode: document.getElementById('avatarMode').value
+      };
+    }
+    var res = await post('/api/video', body);
     if (res.ok) {
-      show('videoResult', true, '✓ 视频已生成（音色：' + res.voice_name + '）\n文件：' + res.file);
+      show('videoResult', true, '✓ 视频已生成（音色：' + res.voice_name + (avatarId ? ' · 照片角落出镜' : '') + '）\n文件：' + res.file);
       document.getElementById('videoBox').innerHTML = '<video controls width="100%" src="/file?path=' + encodeURIComponent(res.file) + '"></video>';
     } else {
       show('videoResult', false, '✗ ' + res.error);
@@ -353,6 +445,7 @@ async function doVideo() {
 
 // ============ 初始化 ============
 loadVoices();
+loadAvatars();
 </script>
 </body>
 </html>
