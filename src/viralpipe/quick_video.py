@@ -72,7 +72,8 @@ def _synthesize_segments(voice_id: str, narrations: list[str], audio_dir: Path,
 
 
 def build_video(title: str, narrations: list[str], voice_id: str, out_dir: Path, *,
-                size: str = "16:9", avatar=None, avatar_options: dict = None) -> Path:
+                size: str = "16:9", avatar=None, avatar_options: dict = None,
+                avatar_mode: str = "energy") -> Path:
     """主入口：标题 + 旁白 + 音色 → mp4。
 
     :param title: 视频标题
@@ -134,10 +135,14 @@ def build_video(title: str, narrations: list[str], voice_id: str, out_dir: Path,
     from viralpipe.video import build
     build(cfg)
     mp4 = out_dir / "videos" / f"{stem}.mp4"
-    # 5) 可选照片角落出镜：从成片音轨提取能量包络，与字幕/旁白严格对齐
+    # 5) 可选照片角落出镜：energy=能量包络节奏动画，lipsync=Wav2Lip 音频驱动真口型
     if avatar:
-        from viralpipe.avatar import overlay_avatar
-        log.info("叠加照片角落头像：%s", avatar)
-        overlay_avatar(mp4, avatar, options=avatar_options)
+        log.info("叠加照片角落头像（模式 %s）：%s", avatar_mode, avatar)
+        if avatar_mode == "lipsync":
+            from viralpipe.lipsync import overlay_lipsync
+            overlay_lipsync(mp4, avatar, options=avatar_options)
+        else:
+            from viralpipe.avatar import overlay_avatar
+            overlay_avatar(mp4, avatar, options=avatar_options)
     log.info("视频生成完成：%s", mp4)
     return mp4

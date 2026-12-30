@@ -141,7 +141,8 @@ audio { width: 100%; margin-top: 8px; }
     <div>
       <label>动效模式</label>
       <select id="avatarMode">
-        <option value="mouth">口型开合 + 声波</option>
+        <option value="lipsync">真口型（Wav2Lip，配老杨推荐）</option>
+        <option value="mouth">节奏口型 + 声波（零模型）</option>
         <option value="wave">仅声波（保留原脸）</option>
       </select>
     </div>
@@ -149,7 +150,7 @@ audio { width: 100%; margin-top: 8px; }
   <button onclick="doVideo()">生成视频（当前音色：<span id="videoVoiceName">晓晓</span>）</button>
   <div class="result" id="videoResult"></div>
   <div id="videoBox"></div>
-  <div class="notice">视频生成较慢（几十秒到几分钟），请耐心等待；克隆音色需先到「② 音色库」确认就绪。照片出镜按成片音轨能量驱动口型节奏，与字幕、声音同源同步；这是确定性节奏同步，非音素级 AI 换脸唇形。</div>
+  <div class="notice">视频生成较慢（几十秒到几分钟），请耐心等待；克隆音色需先到「② 音色库」确认就绪。选「真口型」时用 Wav2Lip ONNX 按音轨逐帧重绘唇形，与老杨本人音色同源同步；模型外置在 ~/viralpipe_models/lipsync（权重仅限研究与非商业用途），首次使用请先下载 wav2lip.onnx 与 face_detection_yunet_2023mar.onnx。</div>
 </section>
 
 <!-- 功能六：照片头像上传 -->
@@ -427,10 +428,12 @@ async function doVideo() {
       title: title, voice_id: currentVoice, narrations: lines, size: document.getElementById('size').value
     };
     if (avatarId) {
+      var modeVal = document.getElementById('avatarMode').value;
       body.avatar_id = avatarId;
+      body.avatar_mode = (modeVal === 'lipsync') ? 'lipsync' : 'energy';
       body.avatar_options = {
         corner: document.getElementById('avatarCorner').value,
-        mode: document.getElementById('avatarMode').value
+        mode: (modeVal === 'lipsync') ? 'mouth' : modeVal
       };
     }
     var res = await post('/api/video', body);

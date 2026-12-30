@@ -368,7 +368,8 @@ class Handler(BaseHTTPRequestHandler):
                 avatar = AVATAR_DIR / f"{body['avatar_id']}.png"
             mp4 = build_video(title, narrations, vid, OUT_DIR,
                               avatar=str(avatar) if avatar else None,
-                              avatar_options=body.get("avatar_options") or None)
+                              avatar_options=body.get("avatar_options") or None,
+                              avatar_mode=body.get("avatar_mode") or "energy")
         except Exception as e:  # 视频链路长，任何异常都明确回传，不崩服务
             log.exception("视频生成失败")
             return {"ok": False, "error": f"视频生成失败：{e}"}

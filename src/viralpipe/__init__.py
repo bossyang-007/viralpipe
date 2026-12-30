@@ -18,10 +18,11 @@
 # 版本升级 0.11.0 → 0.12.0：配乐闪避混音——旁白+配乐侧链压缩自动压低配乐 + 成品回执（mixing 模块）
 # 版本升级 0.12.0 → 0.13.0：混音封装回视频——视频流原样拷贝 + AAC 音轨 + 原子替换与音画回测
 # 版本升级 0.13.0 → 0.14.0：照片角落出镜——音频能量驱动口型/声波与字幕同步（avatar 模块）
-__version__ = "0.14.0"
+# 版本升级 0.14.0 → 0.15.0：Wav2Lip ONNX 真口型角落出镜——音频梅尔谱逐帧重绘唇形（lipsync 模块）
+__version__ = "0.15.0"
 
 # 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
-from . import article, avatar, draw, ledger, manifest, mastering, mixing, narration, qc, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
+from . import article, avatar, draw, ledger, lipsync, manifest, mastering, mixing, narration, qc, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
 
 # 多配色主题候选封面（backlog 落地）：常用入口一层可达
 from .draw import THEME_ORDER, THEME_PRESETS, draw_all_themes, resolve_theme  # noqa: F401
@@ -61,4 +62,10 @@ from .mixing import (  # noqa: F401
 from .avatar import (  # noqa: F401
     AVATAR_DEFAULTS, AVATAR_SCHEMA, CORNERS, MODES, audio_envelope,
     load_photo, overlay_avatar, resolve_avatar_options,
+)
+
+# 照片真口型出镜（阶段21）：Wav2Lip ONNX 音频梅尔谱逐帧重绘唇形
+from .lipsync import (  # noqa: F401
+    LIPSYNC_DEFAULTS, LIPSYNC_SCHEMA, check_env as lipsync_check_env,
+    melspectrogram, overlay_lipsync, synth_talking_head,
 )
