@@ -602,7 +602,8 @@ def _cmd_lipsync(args: argparse.Namespace) -> int:
     opts = {"corner": args.corner, "shape": args.shape, "fps": args.fps,
             "size_ratio": args.size_ratio, "margin_ratio": args.margin_ratio,
             "blend_mode": args.blend_mode, "color_match": not args.no_color_match,
-            "sharpness": args.sharpness, "tight_box": not args.no_tight_box}
+            "sharpness": args.sharpness, "tight_box": not args.no_tight_box,
+            "full_head": not args.no_full_head}
     try:
         rec = overlay_lipsync(args.video, args.photo, args.out_file, options=opts,
                               audio=args.audio, model_path=args.model_path)
@@ -899,6 +900,8 @@ def main(argv: list[str] | None = None) -> int:
     p_ls.add_argument("--sharpness", type=float, default=None, help="锐化强度 0~1（默认 0.35）")
     p_ls.add_argument("--no-tight-box", dest="no_tight_box", action="store_true",
                       help="关闭 YuNet 5 点紧致脸框，使用旧检测框")
+    p_ls.add_argument("--no-full-head", dest="no_full_head", action="store_true",
+                      help="关闭整头保留，退回只输出紧致脸框的旧卡片")
     p_ls.add_argument("--model-path", dest="model_path", default=None, help="wav2lip.onnx 路径（缺省用户目录）")
     p_ls.add_argument("--out", default=None, help="输出 JSON 回执路径")
     p_ls.add_argument("--report", default=None, help="输出可读文本回执路径")

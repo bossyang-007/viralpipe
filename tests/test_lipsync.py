@@ -65,6 +65,7 @@ def test_resolve_lipsync_options_validation():
     o = LS.resolve_lipsync_options()
     assert o["fps"] == 24 and o["corner"] == "top_right" and o["shape"] == "rounded"
     assert o["blend_mode"] == "ellipse" and o["color_match"] is True and o["tight_box"] is True
+    assert o["full_head"] is True and o["size_ratio"] == pytest.approx(0.30)
     assert o["sharpness"] == pytest.approx(0.35)
     assert LS.resolve_lipsync_options({"corner": "bottom_left", "fps": 20})["fps"] == 20
     assert LS.resolve_lipsync_options({"blend_mode": "linear", "sharpness": 0.0})["blend_mode"] == "linear"
@@ -82,6 +83,28 @@ def test_resolve_lipsync_options_validation():
         LS.resolve_lipsync_options({"sharpness": 2.0})
     with pytest.raises(ValueError, match="tight_box 须为布尔值"):
         LS.resolve_lipsync_options({"tight_box": "yes"})
+    with pytest.raises(ValueError, match="full_head 须为布尔值"):
+        LS.resolve_lipsync_options({"full_head": 1})
+
+
+def test_full_head_keeps_whole_head_canvas(tmp_path):
+    """整头保留：输出 512 方形整头画布，head_box 大于 face_box；关闭后回到脸框尺寸。"""
+    p = tmp_path / "tall.png"
+    Image.new("RGB", (320, 480), (205, 180, 165)).save(p)
+    a = _make_audio(tmp_path / "a.wav", 0.5)
+    rec = LS.synth_talking_head(p, a, tmp_path / "full.mp4",
+                                {"fps": 12, "box": (60, 60, 260, 260)}, session=_FakeSession())
+    assert rec["out_size"] == [LS.HEAD_CANVAS_SIZE, LS.HEAD_CANVAS_SIZE]
+    hb, fb = rec["head_box"], rec["face_box"]
+    assert (hb[2] - hb[0]) > (fb[2] - fb[0]) and hb[0] <= fb[0] and hb[1] <= fb[1]
+    rec2 = LS.synth_talking_head(p, a, tmp_path / "face.mp4",
+                                 {"fps": 12, "box": (60, 60, 260, 260), "full_head": False},
+                                 session=_FakeSession())
+    assert rec2["out_size"] == [fb[2] - fb[0], fb[3] - fb[1]]
+    cap = cv2.VideoCapture(str(tmp_path / "full.mp4"))
+    ok, frame = cap.read()
+    cap.release()
+    assert ok and frame.shape[0] == LS.HEAD_CANVAS_SIZE and frame.shape[1] == LS.HEAD_CANVAS_SIZE
 
 
 def test_quality_helpers_ellipse_color_sharp():

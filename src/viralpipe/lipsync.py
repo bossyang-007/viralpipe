@@ -40,10 +40,11 @@ LIPSYNC_DEFAULTS = {
     "blend_mode": "ellipse",   # 贴合羽化：ellipse=口周椭圆软边（无接缝）/ linear=旧水平渐变
     "color_match": True,       # Lab 色度匹配，抑制 Wav2Lip 重绘唇部紫黑偏色
     "sharpness": 0.35,         # 轻度 unsharp mask，提升口唇边缘清晰度（0~1）
+    "full_head": True,         # 整头保留：输出完整头像（发型/耳朵/下巴/肩部），不再只裁脸框
     "shape": "rounded",        # 头像外框形状 rounded / circle
     "corner": "top_right",     # 角落位置，与 avatar.py 一致
-    "size_ratio": 0.22,        # 头像边长占主视频高度比例
-    "margin_ratio": 0.025,     # 距边缘留白占主视频高度比例
+    "size_ratio": 0.30,        # 头像卡片边长占主视频短边比例
+    "margin_ratio": 0.025,     # 距边缘留白占主视频短边比例
     "box": None,               # 可选手工人脸框 (x1,y1,x2,y2)，检测失败时兜底
 }
 
@@ -54,6 +55,9 @@ HP = {
     "min_level_db": -100.0, "ref_level_db": 20.0,
     "max_abs_value": 4.0,
 }
+
+
+HEAD_CANVAS_SIZE = 512  # 整头保留模式的画布边长（像素，供角落卡片缩放与圆角蒙版使用）
 
 
 def default_model_dir() -> Path:
@@ -99,7 +103,7 @@ def resolve_lipsync_options(overrides: dict = None) -> dict:
             if not (0 <= int(value) <= 60):
                 raise ValueError(f"pad_bottom 须在 [0,60]，实得 {value!r}")
             opts[key] = int(value)
-        elif key in ("tight_box", "color_match"):
+        elif key in ("tight_box", "color_match", "full_head"):
             if not isinstance(value, bool):
                 raise ValueError(f"{key} 须为布尔值，实得 {value!r}")
             opts[key] = value
@@ -386,6 +390,29 @@ def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None,
         alpha[fy1:, :, :] = 1.0
     log.info("画质参数：羽化=%s / Lab色度匹配=%s / 锐化=%.2f",
              o["blend_mode"], o["color_match"], o["sharpness"])
+    # 整头保留：以紧致脸框为中心外扩到 4.0×眼距（约 1.43×脸框），完整容纳发型/耳朵/下巴/肩部；
+    # 口型推理仍用紧致框（96×96 内唇部像素充足），重绘结果贴回整头画布对应位置
+    img_h, img_w = im.shape[:2]
+    if o["full_head"]:
+        head_side = min(int(round((x2 - x1) * 4.0 / 2.80)), img_w, img_h)
+        hcx, hcy = (x1 + x2) // 2, (y1 + y2) // 2
+        hx1 = max(0, min(hcx - head_side // 2, img_w - head_side))
+        hy1 = max(0, min(hcy - head_side // 2, img_h - head_side))
+        head = im[hy1:hy1 + head_side, hx1:hx1 + head_side]
+        base_canvas = cv2.resize(head, (HEAD_CANVAS_SIZE, HEAD_CANVAS_SIZE), interpolation=cv2.INTER_AREA)
+        k = HEAD_CANVAS_SIZE / float(head_side)
+        face_out = (max(1, int(round((x2 - x1) * k))), max(1, int(round((y2 - y1) * k))))
+        paste_x, paste_y = int(round((x1 - hx1) * k)), int(round((y1 - hy1) * k))
+        out_w = out_h = HEAD_CANVAS_SIZE
+        head_box = (hx1, hy1, hx1 + head_side, hy1 + head_side)
+        log.info("整头画布：head_box=%s / 输出 %d×%d / 脸部贴回 %s @ (%d,%d)",
+                 head_box, out_w, out_h, face_out, paste_x, paste_y)
+    else:
+        base_canvas = None
+        face_out = None
+        paste_x = paste_y = 0
+        out_w, out_h = face.shape[1], face.shape[0]
+        head_box = (x1, y1, x2, y2)
 
     wav = load_wav(audio_p, HP["sample_rate"])
     mel = melspectrogram(wav)
@@ -407,7 +434,7 @@ def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None,
     tmp = out.with_name(f".{out.stem}.lipsync-tmp.mp4")
     silent = out.with_name(f".{out.stem}.silent-tmp.mp4")
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    writer = cv2.VideoWriter(str(silent), fourcc, fps, (face.shape[1], face.shape[0]))
+    writer = cv2.VideoWriter(str(silent), fourcc, fps, (out_w, out_h))
     if not writer.isOpened():
         raise ValueError("无法初始化临时视频写入器")
     try:
@@ -424,7 +451,15 @@ def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None,
                 pred = _sharpen(pred, o["sharpness"])
             # 羽化混合：只替换口周区域，保真眼睛眼镜与脸颊下颌轮廓
             frame = (face.astype(np.float32) * (1.0 - alpha) + pred.astype(np.float32) * alpha).astype(np.uint8)
-            writer.write(frame)  # cv2.VideoWriter 接收 BGR
+            if base_canvas is not None:
+                # 整头保留：原头像底图 + 贴回重绘后的脸部（脸框边缘 alpha=0，等于原像素，无缝）
+                canvas = base_canvas.copy()
+                rf = cv2.resize(frame, face_out, interpolation=cv2.INTER_AREA)
+                ey, ex = min(out_h, paste_y + rf.shape[0]), min(out_w, paste_x + rf.shape[1])
+                canvas[paste_y:ey, paste_x:ex] = rf[:ey - paste_y, :ex - paste_x]
+                writer.write(canvas)
+            else:
+                writer.write(frame)  # cv2.VideoWriter 接收 BGR
             if idx % 50 == 0:
                 log.info("口型推理进度：%d / %d 帧", idx + 1, len(mel_chunks))
     finally:
@@ -446,7 +481,8 @@ def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None,
     tmp.replace(out)
     log.info("真口型说话人视频完成：%s（%d 帧 / %.2fs）", out.name, len(mel_chunks), dur)
     return {"schema": LIPSYNC_SCHEMA, "kind": "lipsync", "frames": len(mel_chunks),
-            "duration_sec": dur, "face_box": [x1, y1, x2, y2], "fps": fps,
+            "duration_sec": dur, "face_box": [x1, y1, x2, y2], "head_box": list(head_box),
+            "out_size": [out_w, out_h], "fps": fps,
             "options": o, "model": "wav2lip.onnx", "output": str(out), "ok": True}
 
 
@@ -491,22 +527,31 @@ def overlay_lipsync(video, photo, dst=None, options: dict = None, *,
         talk = td / "talk.mp4"
         info = synth_talking_head(ph, wav, talk, options=o, model_path=model_path, session=session)
         # 3) 圆角蒙版 + 角落叠加，音频原样拷贝
+        # 读取主视频分辨率，卡片边长按短边比例算精确像素（确定性，规避滤镜表达式兼容差异）
+        cap = cv2.VideoCapture(str(v))
+        main_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        main_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        cap.release()
+        if main_w <= 0 or main_h <= 0:
+            raise ValueError(f"无法读取主视频分辨率：{v}")
+        edge = int(round(min(main_w, main_h) * o["size_ratio"]))
+        edge -= edge % 2  # yuv420p 要求偶数边长
+        edge = max(16, min(edge, min(main_w, main_h) - 4))
+        margin = int(round(min(main_w, main_h) * o["margin_ratio"]))
         size = 512
         mask = td / "mask.png"
         _mask_png(mask, size, o["shape"])
-        # 用 scale2ref 按主视频高度自适应头像边长（16:9/9:16/3:4 均不拉伸）
-        ratio = f"iw*(main_h*{o['size_ratio']:.4f}/{size}):ih*(main_h*{o['size_ratio']:.4f}/{size})"
-        margin = f"H*{o['margin_ratio']:.4f}"
-        x = margin if "left" in o["corner"] else f"W-w-{margin}"
-        y = margin if "top" in o["corner"] else f"H-h-{margin}"
+        x = max(0, margin if "left" in o["corner"] else main_w - edge - margin)
+        y = max(0, margin if "top" in o["corner"] else main_h - edge - margin)
+        log.info("头像卡片：%d×%d @ (%d,%d) / 主视频 %dx%d", edge, edge, x, y, main_w, main_h)
         tmp = out.with_name(f".{out.stem}.lipsync-overlay-tmp.mp4")
         cmd = [_ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y",
                "-i", str(v), "-i", str(talk), "-i", str(mask),
                "-filter_complex",
-               f"[1:v]scale={size}:{size}[t];"
+               f"[1:v]scale={size}:{size}:flags=lanczos[t];"
                f"[t][2:v]alphamerge[rgba];"
-               f"[rgba][0:v]scale2ref={ratio}[av][base];"
-               f"[base][av]overlay={x}:{y}:shortest=0:eof_action=repeat:format=auto[v]",
+               f"[rgba]scale={edge}:{edge}:flags=lanczos[av];"
+               f"[0:v][av]overlay={x}:{y}:shortest=0:eof_action=repeat:format=auto[v]",
                "-map", "[v]", "-map", "0:a:0", "-c:v", "libx264", "-preset", "veryfast",
                "-crf", "18", "-c:a", "copy", "-movflags", "+faststart", str(tmp)]
         proc = subprocess.run(cmd, capture_output=True, check=False)
@@ -522,6 +567,8 @@ def overlay_lipsync(video, photo, dst=None, options: dict = None, *,
            "src": str(v), "photo": str(ph), "dst": str(out), "options": o,
            "duration_sec": dur, "frames": info["frames"], "fps": o["fps"],
            "model": info["model"], "face_box": info["face_box"],
+           "head_box": info.get("head_box"), "out_size": info.get("out_size"),
+           "card": {"size": edge, "x": x, "y": y, "main": [main_w, main_h]},
            "checks": {"face_detected": True, "mel_aligned": True, "audio_copied": True,
                       "duration_ok": True}, "errors": [], "warnings": [], "ok": True}
     log.info("真口型角落叠加完成：%s（%d 帧 / 音轨原样 / PASS）", out.name, info["frames"])
@@ -539,8 +586,9 @@ def format_report(report: dict) -> str:
         f"  照片: {report.get('photo')}",
         f"  成品: {report.get('dst')}",
         f"  角落/形状/帧率: {o.get('corner')} / {o.get('shape')} / {report.get('fps')}fps",
-        f"  画质: 羽化={o.get('blend_mode')} / Lab色度匹配={o.get('color_match')} / 锐化={o.get('sharpness')} / 紧致框={o.get('tight_box')}",
-        f"  人脸框: {report.get('face_box')} / 口型帧数: {report.get('frames')}",
+        f"  头像卡片: {report.get('card', {}).get('size')}px @ ({report.get('card', {}).get('x')},{report.get('card', {}).get('y')}) / 主视频 {report.get('card', {}).get('main')}",
+        f"  画质: 羽化={o.get('blend_mode')} / Lab色度匹配={o.get('color_match')} / 锐化={o.get('sharpness')} / 紧致框={o.get('tight_box')} / 整头保留={o.get('full_head')}",
+        f"  人脸框: {report.get('face_box')} / 整头框: {report.get('head_box')} / 口型帧数: {report.get('frames')}",
         *[f"  {k}: {'OK' if val else 'FAIL'}" for k, val in report.get("checks", {}).items()],
         "结论: PASS" if report.get("ok") else "结论: FAIL",
     ])

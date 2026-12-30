@@ -19,7 +19,7 @@
 # 版本升级 0.12.0 → 0.13.0：混音封装回视频——视频流原样拷贝 + AAC 音轨 + 原子替换与音画回测
 # 版本升级 0.13.0 → 0.14.0：照片角落出镜——音频能量驱动口型/声波与字幕同步（avatar 模块）
 # 版本升级 0.14.0 → 0.15.0：Wav2Lip ONNX 真口型角落出镜——音频梅尔谱逐帧重绘唇形（lipsync 模块）
-__version__ = "0.16.0"
+__version__ = "0.17.0"
 
 # 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
 from . import article, avatar, draw, ledger, lipsync, manifest, mastering, mixing, narration, qc, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
