@@ -126,6 +126,7 @@
 - 2026-12-30（阶段 20 轮）三端同步：gitee + GitHub head 均 954c847（GitHub 首发 443 超时两次，第三次重试即通），PyPI 0.14.0 构建 twine check PASSED + 上传成功 https://pypi.org/project/viralpipe/0.14.0/。
 - 2026-12-30（阶段 21 轮）三端同步：gitee + GitHub head 均 b4e93ba（GitHub 首发 443 超时两次，第三次重试即通）；PyPI 0.15.0 twine check PASSED + 上传成功 https://pypi.org/project/viralpipe/0.15.0/；构建仅有 setuptools license TOML 表弃用警告（截止 2027-02-18），不影响发布。
 - 2026-12-30（阶段 22 轮）三端同步：gitee + GitHub head 均 aabcf2d（feat f4406db + docs 91be0e5/aabcf2d；GitHub 前 4 次 443 失败，第 5 次重试成功）；PyPI 0.16.0 twine check PASSED + 上传成功 https://pypi.org/project/viralpipe/0.16.0/（whl 首次响应中断但已落库，重试 400 判为已存在，补传 sdist 成功）。
+- 2026-12-30（阶段 23 轮）三端同步：gitee + GitHub head 均 070385c（GitHub 首发断连，重试即通）；PyPI 0.17.0 twine check PASSED + 上传成功 https://pypi.org/project/viralpipe/0.17.0/（whl 首次响应中断已落库，verbose 确认 File already exists；补传 sdist 成功；pip index 最新 0.17.0）。
 - 真口型模型外置与许可（2026-12-30）：`~/viralpipe_models/lipsync/wav2lip.onnx`（138.5MB，研究/非商业用途）+ `face_detection_yunet_2023mar.onnx`（228KB，OpenCV Zoo），环境变量 `VP_LIPSYNC_MODEL_DIR` 可改路径；不打包进 exe/PyPI。运行依赖 `opencv-python-headless>=5.1`（兼容 NumPy 2）与 `onnxruntime`（已装）。CPU 约 0.07 秒/帧，12fps 下 15 秒视频口型推理约 16 秒。
 
 ## 约定
