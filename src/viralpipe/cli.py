@@ -603,7 +603,9 @@ def _cmd_lipsync(args: argparse.Namespace) -> int:
             "size_ratio": args.size_ratio, "margin_ratio": args.margin_ratio,
             "blend_mode": args.blend_mode, "color_match": not args.no_color_match,
             "sharpness": args.sharpness, "tight_box": not args.no_tight_box,
-            "full_head": not args.no_full_head}
+            "full_head": not args.no_full_head,
+            "enhance": args.enhance, "enhance_mode": args.enhance_mode,
+            "enhance_strength": args.enhance_strength, "enhance_model": args.enhance_model}
     try:
         rec = overlay_lipsync(args.video, args.photo, args.out_file, options=opts,
                               audio=args.audio, model_path=args.model_path)
@@ -902,6 +904,14 @@ def main(argv: list[str] | None = None) -> int:
                       help="关闭 YuNet 5 点紧致脸框，使用旧检测框")
     p_ls.add_argument("--no-full-head", dest="no_full_head", action="store_true",
                       help="关闭整头保留，退回只输出紧致脸框的旧卡片")
+    p_ls.add_argument("--enhance", choices=["auto", "gfpgan", "none"], default=None,
+                      help="面部细节增强后端：auto 权重在就用 GFPGAN（默认）/ gfpgan 强制 / none 关闭")
+    p_ls.add_argument("--enhance-mode", dest="enhance_mode", choices=["detail", "blend"], default=None,
+                      help="detail 只叠高频细节保口型（默认）/ blend 口周椭圆内融脸")
+    p_ls.add_argument("--enhance-strength", dest="enhance_strength", type=float, default=None,
+                      help="增强强度 0~1（默认 0.65）")
+    p_ls.add_argument("--enhance-model", dest="enhance_model", default=None,
+                      help="GFPGAN 权重路径（缺省在模型目录按候选顺序查找）")
     p_ls.add_argument("--model-path", dest="model_path", default=None, help="wav2lip.onnx 路径（缺省用户目录）")
     p_ls.add_argument("--out", default=None, help="输出 JSON 回执路径")
     p_ls.add_argument("--report", default=None, help="输出可读文本回执路径")

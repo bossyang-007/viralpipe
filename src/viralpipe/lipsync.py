@@ -46,6 +46,10 @@ LIPSYNC_DEFAULTS = {
     "size_ratio": 0.30,        # 头像卡片边长占主视频短边比例
     "margin_ratio": 0.025,     # 距边缘留白占主视频短边比例
     "box": None,               # 可选手工人脸框 (x1,y1,x2,y2)，检测失败时兜底
+    "enhance": "auto",         # 面部细节增强：auto=权重在就用 GFPGAN / gfpgan=强制 / none=关
+    "enhance_mode": "blend",   # blend=口周椭圆内融入 GFPGAN（默认）/ detail=只叠高频细节
+    "enhance_strength": 1.0,   # 增强强度 0~1（blend 1.0=椭圆羽化边内全用增强结果）
+    "enhance_model": None,     # 可选 GFPGAN 权重路径（缺省按候选顺序在模型目录找）
 }
 
 # Wav2Lip ONNX 音频超参（与 instant-high/wav2lip-onnx/hparams.py 逐项一致）
@@ -116,6 +120,21 @@ def resolve_lipsync_options(overrides: dict = None) -> dict:
             if not (0.0 <= num <= 1.0):
                 raise ValueError(f"sharpness 须在 [0,1]，实得 {value!r}")
             opts[key] = num
+        elif key == "enhance":
+            if value not in ("auto", "gfpgan", "none"):
+                raise ValueError(f"enhance 须为 auto/gfpgan/none，实得 {value!r}")
+            opts[key] = value
+        elif key == "enhance_mode":
+            if value not in ("detail", "blend"):
+                raise ValueError(f"enhance_mode 须为 detail/blend，实得 {value!r}")
+            opts[key] = value
+        elif key == "enhance_strength":
+            num = float(value)
+            if not (0.0 <= num <= 1.0):
+                raise ValueError(f"enhance_strength 须在 [0,1]，实得 {value!r}")
+            opts[key] = num
+        elif key == "enhance_model":
+            opts[key] = None if value in (None, "") else str(value)
         else:
             lo, hi = (0.10, 0.40) if key == "size_ratio" else (0.005, 0.15)
             num = float(value)
@@ -414,6 +433,33 @@ def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None,
         out_w, out_h = face.shape[1], face.shape[0]
         head_box = (x1, y1, x2, y2)
 
+    # 面部细节增强（阶段 24）：GFPGAN 1.4 ONNX 后处理；权重缺失时 auto 降级 none、gfpgan 强制报错
+    from viralpipe import enhance as _enh  # 延迟导入，未启用增强时不增加内存占用
+    enh_session = None
+    enh_mask = None
+    enh_info = {"backend": "none", "mode": o["enhance_mode"], "strength": o["enhance_strength"],
+                "model": None, "sec_per_frame": 0.0}
+    if o["enhance"] != "none":
+        enh_model_path = _enh.resolve_model_path(o["enhance_model"])
+        if enh_model_path.exists():
+            enh_session = _enh.load_session(o["enhance_model"])
+            enh_info.update(backend="gfpgan", model=enh_model_path.name)
+            # 口周椭圆作用域按脸部贴回区域换算到输出坐标（整头模式下脸在画布中不是居中满幅）
+            if base_canvas is not None:
+                mcx = (paste_x + face_out[0] * 0.51) / out_w
+                mcy = (paste_y + face_out[1] * 0.706) / out_h
+                mrx = face_out[0] * 0.38 / out_w
+                mry = face_out[1] * 0.26 / out_h
+                enh_mask = _enh.mouth_mask((out_h, out_w), mcx, mcy, mrx, mry, 0.25)
+            else:
+                enh_mask = _enh.mouth_mask((out_h, out_w))
+            log.info("面部细节增强已启用：GFPGAN %s / 模式=%s / 强度=%.2f",
+                     enh_model_path.name, o["enhance_mode"], o["enhance_strength"])
+        elif o["enhance"] == "gfpgan":
+            raise ValueError(f"GFPGAN 权重不存在：{enh_model_path}（可设 enhance=none 关闭或 VP_ENHANCE_MODEL 指定）")
+        else:
+            log.warning("未找到 GFPGAN 权重（%s），auto 模式降级为不增强", enh_model_path)
+
     wav = load_wav(audio_p, HP["sample_rate"])
     mel = melspectrogram(wav)
     fps = o["fps"]
@@ -439,6 +485,7 @@ def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None,
         raise ValueError("无法初始化临时视频写入器")
     try:
         in_names = [i.name for i in sess.get_inputs()]
+        enh_secs = 0.0  # 仅统计增强耗时，写进回执便于评估 CPU 成本
         for idx, chunk in enumerate(mel_chunks):
             mel_batch = chunk[None, None, :, :].astype(np.float32)  # (1,1,80,16)，与 ONNX mel 签名一致
             pred = sess.run(None, {in_names[0]: mel_batch, in_names[1]: img_batch})[0][0]  # (3,96,96)
@@ -457,11 +504,23 @@ def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None,
                 rf = cv2.resize(frame, face_out, interpolation=cv2.INTER_AREA)
                 ey, ex = min(out_h, paste_y + rf.shape[0]), min(out_w, paste_x + rf.shape[1])
                 canvas[paste_y:ey, paste_x:ex] = rf[:ey - paste_y, :ex - paste_x]
-                writer.write(canvas)
+                final = canvas
             else:
-                writer.write(frame)  # cv2.VideoWriter 接收 BGR
+                final = frame  # cv2.VideoWriter 接收 BGR
+            if enh_session is not None:
+                # GFPGAN 增强每帧输出：detail 只叠高频细节不动唇形（默认），blend 口周融脸
+                import time  # 仅用于统计增强耗时
+                t_enh = time.perf_counter()
+                final = _enh.enhance_frame(final, enh_session, mode=o["enhance_mode"],
+                                           strength=o["enhance_strength"], mask=enh_mask)
+                enh_secs += time.perf_counter() - t_enh
+            writer.write(final)
             if idx % 50 == 0:
                 log.info("口型推理进度：%d / %d 帧", idx + 1, len(mel_chunks))
+        if enh_session is not None:
+            enh_info["sec_per_frame"] = round(enh_secs / max(1, len(mel_chunks)), 3)
+            enh_info["frames"] = len(mel_chunks)
+            log.info("面部增强完成：%d 帧 / 平均 %.3fs 每帧", len(mel_chunks), enh_info["sec_per_frame"])
     finally:
         writer.release()  # 异常路径也必须释放句柄，否则 Windows 临时目录删不掉
     # 把原音频按视频长度截齐并封装为 H.264 + AAC
@@ -482,7 +541,7 @@ def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None,
     log.info("真口型说话人视频完成：%s（%d 帧 / %.2fs）", out.name, len(mel_chunks), dur)
     return {"schema": LIPSYNC_SCHEMA, "kind": "lipsync", "frames": len(mel_chunks),
             "duration_sec": dur, "face_box": [x1, y1, x2, y2], "head_box": list(head_box),
-            "out_size": [out_w, out_h], "fps": fps,
+            "out_size": [out_w, out_h], "fps": fps, "enhance": enh_info,
             "options": o, "model": "wav2lip.onnx", "output": str(out), "ok": True}
 
 
@@ -568,6 +627,7 @@ def overlay_lipsync(video, photo, dst=None, options: dict = None, *,
            "duration_sec": dur, "frames": info["frames"], "fps": o["fps"],
            "model": info["model"], "face_box": info["face_box"],
            "head_box": info.get("head_box"), "out_size": info.get("out_size"),
+           "enhance": info.get("enhance"),
            "card": {"size": edge, "x": x, "y": y, "main": [main_w, main_h]},
            "checks": {"face_detected": True, "mel_aligned": True, "audio_copied": True,
                       "duration_ok": True}, "errors": [], "warnings": [], "ok": True}
@@ -588,6 +648,7 @@ def format_report(report: dict) -> str:
         f"  角落/形状/帧率: {o.get('corner')} / {o.get('shape')} / {report.get('fps')}fps",
         f"  头像卡片: {report.get('card', {}).get('size')}px @ ({report.get('card', {}).get('x')},{report.get('card', {}).get('y')}) / 主视频 {report.get('card', {}).get('main')}",
         f"  画质: 羽化={o.get('blend_mode')} / Lab色度匹配={o.get('color_match')} / 锐化={o.get('sharpness')} / 紧致框={o.get('tight_box')} / 整头保留={o.get('full_head')}",
+        f"  面部增强: {report.get('enhance', {}).get('backend')} / 模式={report.get('enhance', {}).get('mode')} / 强度={report.get('enhance', {}).get('strength')} / 权重={report.get('enhance', {}).get('model')} / 单帧={report.get('enhance', {}).get('sec_per_frame')}s",
         f"  人脸框: {report.get('face_box')} / 整头框: {report.get('head_box')} / 口型帧数: {report.get('frames')}",
         *[f"  {k}: {'OK' if val else 'FAIL'}" for k, val in report.get("checks", {}).items()],
         "结论: PASS" if report.get("ok") else "结论: FAIL",

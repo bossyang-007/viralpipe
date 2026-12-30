@@ -19,10 +19,11 @@
 # 版本升级 0.12.0 → 0.13.0：混音封装回视频——视频流原样拷贝 + AAC 音轨 + 原子替换与音画回测
 # 版本升级 0.13.0 → 0.14.0：照片角落出镜——音频能量驱动口型/声波与字幕同步（avatar 模块）
 # 版本升级 0.14.0 → 0.15.0：Wav2Lip ONNX 真口型角落出镜——音频梅尔谱逐帧重绘唇形（lipsync 模块）
-__version__ = "0.17.0"
+# 版本升级 0.17.0 → 0.18.0：GFPGAN 1.4 ONNX 面部细节增强后端——保口型的高频细节叠加（enhance 模块）
+__version__ = "0.18.0"
 
 # 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
-from . import article, avatar, draw, ledger, lipsync, manifest, mastering, mixing, narration, qc, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
+from . import article, avatar, draw, enhance, ledger, lipsync, manifest, mastering, mixing, narration, qc, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
 
 # 多配色主题候选封面（backlog 落地）：常用入口一层可达
 from .draw import THEME_ORDER, THEME_PRESETS, draw_all_themes, resolve_theme  # noqa: F401
@@ -68,4 +69,10 @@ from .avatar import (  # noqa: F401
 from .lipsync import (  # noqa: F401
     LIPSYNC_DEFAULTS, LIPSYNC_SCHEMA, check_env as lipsync_check_env,
     melspectrogram, overlay_lipsync, synth_talking_head,
+)
+
+# 面部细节增强（阶段24）：GFPGAN 1.4 ONNX 高频细节叠加，提升唇部细节同时保住口型
+from .enhance import (  # noqa: F401
+    ENHANCE_DEFAULTS, ENHANCE_SCHEMA, check_env as enhance_check_env,
+    enhance_frame, merge_blend, merge_detail, resolve_enhance_options, run_gfpgan,
 )

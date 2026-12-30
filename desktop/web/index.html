@@ -150,7 +150,7 @@ audio { width: 100%; margin-top: 8px; }
   <button onclick="doVideo()">生成视频（当前音色：<span id="videoVoiceName">晓晓</span>）</button>
   <div class="result" id="videoResult"></div>
   <div id="videoBox"></div>
-  <div class="notice">视频生成较慢（几十秒到几分钟），请耐心等待；克隆音色需先到「② 音色库」确认就绪。选「真口型」时用 Wav2Lip ONNX 按音轨逐帧重绘唇形，与老杨本人音色同源同步；模型外置在 ~/viralpipe_models/lipsync（权重仅限研究与非商业用途），首次使用请先下载 wav2lip.onnx 与 face_detection_yunet_2023mar.onnx。</div>
+  <div class="notice">视频生成较慢（几十秒到几分钟），请耐心等待；克隆音色需先到「② 音色库」确认就绪。选「真口型」时用 Wav2Lip ONNX 按音轨逐帧重绘唇形，与老杨本人音色同源同步；若模型目录放有 gfpgan_1.4.onnx 会自动启用以提升唇部细节（CPU 纯运算约 5 秒/帧，14 秒视频约 25 分钟；不需要可在请求里传 avatar_options.enhance="none" 关闭）。模型外置在 ~/viralpipe_models/lipsync（Wav2Lip 权重仅限研究与非商业用途，GFPGAN 为 Apache-2.0 但训练集 FFHQ 非商业），首次使用请先下载 wav2lip.onnx、face_detection_yunet_2023mar.onnx 与 gfpgan_1.4.onnx。</div>
 </section>
 
 <!-- 功能六：照片头像上传 -->

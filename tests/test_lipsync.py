@@ -93,12 +93,14 @@ def test_full_head_keeps_whole_head_canvas(tmp_path):
     Image.new("RGB", (320, 480), (205, 180, 165)).save(p)
     a = _make_audio(tmp_path / "a.wav", 0.5)
     rec = LS.synth_talking_head(p, a, tmp_path / "full.mp4",
-                                {"fps": 12, "box": (60, 60, 260, 260)}, session=_FakeSession())
+                                {"fps": 12, "box": (60, 60, 260, 260), "enhance": "none"},
+                                session=_FakeSession())
     assert rec["out_size"] == [LS.HEAD_CANVAS_SIZE, LS.HEAD_CANVAS_SIZE]
     hb, fb = rec["head_box"], rec["face_box"]
     assert (hb[2] - hb[0]) > (fb[2] - fb[0]) and hb[0] <= fb[0] and hb[1] <= fb[1]
     rec2 = LS.synth_talking_head(p, a, tmp_path / "face.mp4",
-                                 {"fps": 12, "box": (60, 60, 260, 260), "full_head": False},
+                                 {"fps": 12, "box": (60, 60, 260, 260), "full_head": False,
+                                  "enhance": "none"},
                                  session=_FakeSession())
     assert rec2["out_size"] == [fb[2] - fb[0], fb[3] - fb[1]]
     cap = cv2.VideoCapture(str(tmp_path / "full.mp4"))
@@ -158,7 +160,8 @@ def test_synth_talking_head_fake_session(tmp_path):
     a = _make_audio(tmp_path / "a.wav", 0.8)
     dst = tmp_path / "talk.mp4"
     sess = _FakeSession()
-    rec = LS.synth_talking_head(p, a, dst, {"fps": 12, "box": (40, 40, 240, 240)}, session=sess)
+    rec = LS.synth_talking_head(p, a, dst, {"fps": 12, "box": (40, 40, 240, 240), "enhance": "none"},
+                                session=sess)
     assert rec["ok"] and rec["frames"] >= 8 and dst.exists()
     assert len(sess.seen) == rec["frames"]
     assert 0.5 <= rec["duration_sec"] <= 1.2
@@ -172,7 +175,8 @@ def test_overlay_lipsync_fake_session(tmp_path):
     p = _make_photo(tmp_path / "face.png")
     dst = tmp_path / "out.mp4"
     sess = _FakeSession()
-    rec = LS.overlay_lipsync(v, p, dst, {"fps": 12, "box": (40, 40, 240, 240)}, session=sess)
+    rec = LS.overlay_lipsync(v, p, dst, {"fps": 12, "box": (40, 40, 240, 240), "enhance": "none"},
+                             session=sess)
     assert rec["ok"] and rec["kind"] == "lipsync_overlay" and rec["schema"] == LS.LIPSYNC_SCHEMA
     assert rec["checks"]["audio_copied"] and rec["checks"]["duration_ok"]
     assert dst.exists() and dst.stat().st_size > 0
