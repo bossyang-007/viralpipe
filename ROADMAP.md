@@ -109,7 +109,7 @@
 - 字级字幕对齐已知边界（2026-12-20 用户问「能否完善」当日实现）：sidecar 仅由 `voice.synth_batch` 产出；`video.build` 内联 TTS（不经 voice 模块直接合成）暂不抓时间戳，走打字机降级，待后续把 tts_xiaoxiao 也接 stream 抓词事件；非晓晓引擎（neural/sapi/laoyang）维持 Whisper 兜底 backlog。老杨音色（阶段 5b）无字级时间戳，字幕自动降级打字机，属已知取舍。
 - 竞品雷达四查新增 backlog（2026-12-20）：video 镜头停留时长参数化（借鉴 article2media「末元素至少留 1.1 秒」）、voice 合成后逐句自检重做（错字/截断/削波）、多配色主题候选封面（同一数据一次出多版）。
 - push 备忘：GitHub（origin）自 2026-12-20 起持续被 TLS 拦截（schannel CRYPT_E_NO_REVOCATION_CHECK），Gitee 主远程每轮正常同步；GitHub 补推待网络环境变化时重试，本地提交均已在 Gitee 落库不丢失。
-- 2026-12-30（阶段 20 轮）三端同步：gitee head 7626da9、PyPI 0.14.0 构建 twine check PASSED + 上传成功 https://pypi.org/project/viralpipe/0.14.0/；GitHub 本轮连接 443 超时（Failed to connect to github.com:443 after 21180 ms）两次重试均失败，记录不阻塞，待网络恢复后 `git push origin main` 补推。
+- 2026-12-30（阶段 20 轮）三端同步：gitee + GitHub head 均 954c847（GitHub 首发 443 超时两次，第三次重试即通），PyPI 0.14.0 构建 twine check PASSED + 上传成功 https://pypi.org/project/viralpipe/0.14.0/。
 
 ## 约定
 
