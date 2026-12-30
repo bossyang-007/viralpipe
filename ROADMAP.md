@@ -36,6 +36,8 @@
 
 - [x] 阶段 19（backlog 落地）：混音封装回视频——画面不重编码（2026-12-28，版本 0.13.0，commit 0e14881）。从 backlog「混音封装回视频（-c:v copy）」落地，借鉴 AudioSwitcher「替换音轨但视频流原样拷贝」与 AgentCut「确定性 FFmpeg 组装 + faststart + 离线真实媒体契约测试」。mixing 新增 MUX_SCHEMA / _probe_streams / mux_file：只读探测输入视频流；`-map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -shortest -movflags +faststart`；临时件渲染、时长与响度验收通过后才 replace 目标，失败不覆盖旧成品；短音轨按 shortest 截齐并给音画漂移警告；CLI 加 mux-video（退出码 0/1/2），__init__ 一层导出。5 项新测试，278 用例全绿；真实冒烟 1.50s 音画 0 偏差、视频载荷 sha256 封装前后不变，交付混音封装回视频冒烟 mp4 与 JSON/文本回执。
 
+- [x] 阶段 20（用户 2026-12-30 指定需求，原型落地）：照片角落出镜——口型/声波与声音字幕同源同步（版本 0.14.0）。新增 `src/viralpipe/avatar.py`：`AVATAR_SCHEMA=viralpipe.avatar/1.0`；`resolve_avatar_options`（角落/模式/形状/尺寸/帧率/嘴部锚点/点头幅度逐键校验，非法报错不静默）；`load_photo`（EXIF 方向校正、竖照按 face_focus_y 焦点裁正方、LANCZOS 缩放）；`audio_envelope`（从成片音轨解码 16kHz PCM，按帧取 95 分位归一化 RMS + 快起慢落平滑，与字幕/旁白严格同源）；`render_avatar_frames`（能量驱动口型开合 + 牙齿高光 + 轻微点头 + 底部声波条，静止不覆盖原脸，wave 模式保留原脸仅动声波）；`overlay_avatar`（`scale2ref` 按主视频高度自适应 16:9/9:16/3:4 不拉伸、`eof_action=repeat` 保持音画时长、音频 `-c:a copy` 原样、临时件验收后 replace 失败不覆盖旧成品，预留 `external_provider` 回调接入外部音素级模型）；`format_report`/`dump_report`。quick_video.build_video 加 `avatar`/`avatar_options` 参数；CLI 加 avatar 子命令（退出码 0/1/2）；桌面 server 加 `/api/avatars` 与 `/api/avatars/upload`（base64 上传 + 合规勾选 + 8MB 限制）、`/api/video` 支持 avatar_id/corner/mode；桌面 UI 加「⑥ 上传照片 · 视频角落出镜」与「⑤」的照片/位置/模式下拉 + JS 上传预览。8 项新测试，286 用例全绿；真实原型用用户正面照 + 晓晓 3 段旁白生成 19.5s 1080p 成片（225 帧头像 / 平均能量 0.501 / 说话占比 83.6% / PASS），抽帧目检口型对准嘴部、字幕与旁白同步、右上角不遮挡字幕。能力边界：确定性音轨能量节奏同步，非 Wav2Lip/MuseTalk 音素级真唇形重建。
+
 ## 差异化雷达（每次运行联网快搜，发现新卖点记在这里）
 
 - 2026-12-20 首查：SaaS 阵营（壹伴/135/秀米）强模板弱确定性配图、无视频产物；开源阵营 gongzuotai 能直写公众号草稿箱（值得对齐）、text2video 只有视频段、Pixelle-Video 要显卡且停更。我们的 P0 三项即对标补强。
@@ -98,6 +100,8 @@
 - 2026-12-28（阶段 19 轮）自查：开跑 `git status --short` 为空、`git log c32fa09..HEAD` 无新提交 → 上次产物（阶段 18 mixing + 0.12.0）未被人工修正，无遗留缺陷。本轮开发/测试期即时修正两处（非遗留，均已落定并测试覆盖）：① 短音轨经 `-shortest` 截齐后，初版仍按原视频全长验收导致误报 output_duration_mismatch，改为按 `min(video_dur, audio_dur)` 预期时长验收，音画漂移本身保留 warning；② 失败保护测试 monkeypatch 了全局 subprocess.run，误伤 duration_of 的解码探测，改为只拦截带 `-map` 的封装命令，确保真正验证「渲染失败旧成品不动 + 临时件清理」。
 
 - 2026-12-28（阶段 19 轮）三端同步：gitee + GitHub head 均 538fd10（GitHub 首发 Connection was reset，重试即通）；PyPI 0.13.0 构建 twine check PASSED + 上传成功 https://pypi.org/project/viralpipe/0.13.0/。构建仅有 setuptools license TOML 表弃用警告（截止 2027-02-18），不影响本轮发布，后续改为 SPDX 字符串。
+
+- 2026-12-30（阶段 20 轮，用户直接需求）自查：开跑 `git status --short` 仅有上轮阶段 19 已入库之外的干净工作区，无人工修正遗留。本轮开发/真实照片目检期即时修正五处（非遗留缺陷，均已落定并测试覆盖）：① 默认 `mouth_y=0.72` 对竖版正面证件照偏低（落在下巴），按用户真实 1280×1792 照片实测改为 0.59 并支持 `mouth_x/mouth_y` 覆盖；② `head_bob` 参数初版定义未实现，补能量驱动点头 + 慢速摆动及 24px 画布缓冲，让「照片在动」肉眼可见；③ overlay 初版强制 `scale=1920:1080` 会把 9:16/3:4 视频拉变形，改为 `scale2ref` 按主视频高度自适应；④ overlay 初版 `shortest=1` 在帧序列略短时可能截短画面导致音画漂移，改为 `shortest=0:eof_action=repeat` 让末帧持续到视频结束；⑤ 桌面 UI 初版只加了上传区 HTML 缺 JS 交互，补齐 `loadAvatars`/`uploadAvatar`/`doVideo` 带 avatar_id 全链路。真实 19.5s 成片抽帧目检通过。
 
 ## 备注
 
