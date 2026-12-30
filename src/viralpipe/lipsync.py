@@ -32,10 +32,14 @@ log = logging.getLogger("viralpipe.lipsync")
 
 LIPSYNC_SCHEMA = "viralpipe.lipsync/1.0"  # 回执结构版本
 LIPSYNC_DEFAULTS = {
-    "fps": 12,                 # 角落头像帧率（12fps 口型足够自然且 CPU 耗时减半；原版 25fps）
+    "fps": 24,                 # 角落头像帧率（24fps 口型动作更顺滑；原版 25fps）
     "img_size": 96,            # Wav2Lip 输入人脸边长（必须与 ONNX 模型一致）
     "mel_step": 16,            # 每次推理的 mel 窗口帧数（Wav2Lip 固定 16）
-    "pad_bottom": 10,          # 人脸框下扩像素，保证包含下巴
+    "pad_bottom": 10,          # 非紧致框时的人脸框下扩像素，保证包含下巴
+    "tight_box": True,         # YuNet 5 点关键点紧致脸框，提升 96×96 内唇部像素占比
+    "blend_mode": "ellipse",   # 贴合羽化：ellipse=口周椭圆软边（无接缝）/ linear=旧水平渐变
+    "color_match": True,       # Lab 色度匹配，抑制 Wav2Lip 重绘唇部紫黑偏色
+    "sharpness": 0.35,         # 轻度 unsharp mask，提升口唇边缘清晰度（0~1）
     "shape": "rounded",        # 头像外框形状 rounded / circle
     "corner": "top_right",     # 角落位置，与 avatar.py 一致
     "size_ratio": 0.22,        # 头像边长占主视频高度比例
@@ -95,6 +99,19 @@ def resolve_lipsync_options(overrides: dict = None) -> dict:
             if not (0 <= int(value) <= 60):
                 raise ValueError(f"pad_bottom 须在 [0,60]，实得 {value!r}")
             opts[key] = int(value)
+        elif key in ("tight_box", "color_match"):
+            if not isinstance(value, bool):
+                raise ValueError(f"{key} 须为布尔值，实得 {value!r}")
+            opts[key] = value
+        elif key == "blend_mode":
+            if value not in ("ellipse", "linear"):
+                raise ValueError(f"blend_mode 须为 ellipse/linear，实得 {value!r}")
+            opts[key] = value
+        elif key == "sharpness":
+            num = float(value)
+            if not (0.0 <= num <= 1.0):
+                raise ValueError(f"sharpness 须在 [0,1]，实得 {value!r}")
+            opts[key] = num
         else:
             lo, hi = (0.10, 0.40) if key == "size_ratio" else (0.005, 0.15)
             num = float(value)
@@ -194,33 +211,53 @@ def load_wav(path, sr: int = 16000) -> np.ndarray:
     return wav
 
 
-def find_face_box(photo, box=None, pad_bottom: int = 10):
-    """静态照片一次性检测最大人脸框，并扩展为含下巴的方形裁剪区。"""
+def _tight_box_from_landmarks(lm, w: int, h: int):
+    """按 YuNet 5 点关键点构造紧致正脸方框（眼距为尺度单位，含下巴不含过多头发）。"""
+    # YuNet 关键点顺序：右眼、左眼、鼻尖、右嘴角、左嘴角，与 Wav2Lip/InsightFace 一致
+    eye_c = (lm[0] + lm[1]) / 2.0
+    mouth_c = (lm[3] + lm[4]) / 2.0
+    eye_dist = float(np.linalg.norm(lm[1] - lm[0]))
+    side = int(round(2.80 * eye_dist))  # 眼上 0.90 + 眼下 1.90，兼顾头顶留白与下巴留白
+    cx = (eye_c[0] + mouth_c[0]) / 2.0
+    y1 = int(round(eye_c[1] - 0.90 * eye_dist))
+    x1 = int(round(cx - side / 2.0))
+    x1 = max(0, min(x1, w - side)) if side < w else 0
+    y1 = max(0, min(y1, h - side)) if side < h else 0
+    side = min(side, w - x1, h - y1)
+    return (x1, y1, x1 + side, y1 + side)
+
+
+def find_face_box(photo, box=None, pad_bottom: int = 10, tight: bool = True):
+    """静态照片一次性检测人脸；tight=True 时用 YuNet 5 点关键点取紧致正脸方框。"""
     # Windows 中文路径兼容：cv2.imread 不支持非 ASCII 路径，改走 imdecode
     buf = np.fromfile(str(photo), dtype=np.uint8)
     im = cv2.imdecode(buf, cv2.IMREAD_COLOR) if buf.size else None
     if im is None:
         raise ValueError(f"照片无法解析（请上传 PNG/JPG/WebP）：{photo}")
     h, w = im.shape[:2]
+    landmarks = None
     if box is not None:
         x1, y1, x2, y2 = [int(v) for v in box]
     else:
         det = default_model_dir() / "face_detection_yunet_2023mar.onnx"
         if det.exists():
             # 固定长边 ≤640 再检测，坐标按比例映射回原图；结果按照片内容 sha256 缓存，
-            # 保证同一张照片跨进程永远使用同一人脸框（确定性，不受 ONNX 线程调度影响）
+            # 保证同一张照片跨进程永远使用同一人脸框/关键点（确定性，不受 ONNX 线程调度影响）
             import hashlib, json
             cache = default_model_dir() / "face_boxes.json"
-            key = hashlib.sha256(Path(photo).read_bytes()).hexdigest()[:20] + f"_{pad_bottom}"
+            key = hashlib.sha256(Path(photo).read_bytes()).hexdigest()[:20] + f"_{pad_bottom}_tight{int(tight)}v2"
             cached = {}
             if cache.exists():
                 try:
                     cached = json.loads(cache.read_text(encoding="utf-8"))
                 except Exception:
                     cached = {}
-            if key in cached and len(cached[key]) == 4:
-                x1, y1, x2, y2 = [int(v) for v in cached[key]]
-                log.info("命中人脸框缓存：%s", (x1, y1, x2, y2))
+            entry = cached.get(key)
+            if entry and len(entry) in (4, 14):
+                x1, y1, x2, y2 = [int(v) for v in entry[:4]]
+                if len(entry) == 14:
+                    landmarks = np.array(entry[4:], dtype=np.float32).reshape(5, 2)
+                log.info("命中人脸框缓存：%s（tight=%s）", (x1, y1, x2, y2), tight)
             else:
                 scale = min(1.0, 640.0 / max(w, h))
                 small = cv2.resize(im, (int(w * scale), int(h * scale))) if scale < 1.0 else im
@@ -229,31 +266,40 @@ def find_face_box(photo, box=None, pad_bottom: int = 10):
                 _, faces = detector.detect(small)
                 if faces is None or len(faces) == 0:
                     raise ValueError("未检测到正面人脸，请换一张清晰正面照或用 box 参数手工指定人脸框")
-                x, y, fw, fh = [float(v) / scale for v in max(faces, key=lambda r: r[2] * r[3])[:4]]
+                best = max(faces, key=lambda r: r[2] * r[3])
+                x, y, fw, fh = [float(v) / scale for v in best[:4]]
                 x1, y1, x2, y2 = int(x), int(y), int(x + fw), int(y + fh)
-                cached[key] = [x1, y1, x2, y2]
+                landmarks = (best[4:14].reshape(5, 2) / scale).astype(np.float32)
+                entry = [x1, y1, x2, y2] + [round(float(v), 2) for v in landmarks.reshape(-1)]
+                cached[key] = entry
                 try:
                     cache.write_text(json.dumps(cached, ensure_ascii=False, indent=2), encoding="utf-8")
                 except OSError:
                     log.warning("人脸框缓存目录只读，跳过落盘")
+            if tight and landmarks is not None:
+                raw_box = (x1, y1, x2, y2)
+                x1, y1, x2, y2 = _tight_box_from_landmarks(landmarks, w, h)
+                log.info("YuNet 5 点紧致正脸框：%s / 原检测框 %s", (x1, y1, x2, y2), raw_box)
         else:
             # 无检测权重时的确定性兜底：正面照中央偏上取 56% 宽度方框
             log.warning("YuNet 人脸检测权重缺失，改用正面照中心框")
             side = int(min(w, h) * 0.56)
             x1, y1 = (w - side) // 2, int(h * 0.12)
             x2, y2 = x1 + side, y1 + side
-    # YuNet 框已含完整发型与下巴，只需小幅下扩、横向居中扩成正方形；
-    # 过度上扩会让 96×96 输入里嘴部像素太少，反而产生重绘伪影
-    fh = y2 - y1
-    y2 = min(h, y2 + pad_bottom + int(fh * 0.05))
-    cx = (x1 + x2) / 2.0
-    side = max(y2 - y1, int((x2 - x1) * 1.10))
-    x1 = max(0, int(cx - side / 2))
-    x2 = min(w, x1 + side)
-    x1 = max(0, x2 - side)
-    side = min(x2 - x1, y2 - y1)
-    y2 = y1 + side
-    x2 = x1 + side
+    # 手工框或非紧致模式：小幅下扩并横向居中扩成正方形，保住下巴
+    if box is not None or not tight or landmarks is None:
+        fh = y2 - y1
+        y2 = min(h, y2 + pad_bottom + int(fh * 0.05))
+        cx = (x1 + x2) / 2.0
+        side = max(y2 - y1, int((x2 - x1) * 1.10))
+        x1 = max(0, int(cx - side / 2))
+        x2 = min(w, x1 + side)
+        x1 = max(0, x2 - side)
+        side = min(x2 - x1, y2 - y1)
+        y2 = y1 + side
+        x2 = x1 + side
+    else:
+        side = min(x2 - x1, y2 - y1)
     if side < 32:
         raise ValueError("人脸区域过小，请上传更清晰的正面照片")
     log.info("人脸框已定位：(%d,%d,%d,%d) / 照片 %dx%d", x1, y1, x2, y2, w, h)
@@ -272,6 +318,40 @@ def load_session(model_path=None, providers=None):
     return session
 
 
+def ellipse_alpha(shape, cx: float = 0.5, cy: float = 0.73,
+                  rx: float = 0.34, ry: float = 0.24, soft: float = 0.10):
+    """以嘴为中心的椭圆软边羽化：只替换口周，保住脸颊与下颌轮廓，消除水平接缝。"""
+    hh, ww = shape[:2]
+    yy, xx = np.mgrid[0:hh, 0:ww].astype(np.float32)
+    yy /= hh
+    xx /= ww
+    d = np.sqrt(((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2)
+    a = np.clip((1.0 + soft - d) / (2.0 * soft), 0.0, 1.0)
+    return a.astype(np.float32)[:, :, None]
+
+
+def _match_color(face, pred, alpha):
+    """Lab 色度匹配：把重绘区域 a/b 均值拉向原图，抑制 Wav2Lip 唇部紫黑偏色。"""
+    f_lab = cv2.cvtColor(face, cv2.COLOR_BGR2LAB).astype(np.float32)
+    p_lab = cv2.cvtColor(pred, cv2.COLOR_BGR2LAB).astype(np.float32)
+    mask = alpha[:, :, 0] > 0.05
+    if int(mask.sum()) < 10:
+        return pred
+    for ch, strength in ((1, 0.70), (2, 0.70)):
+        delta = float(f_lab[:, :, ch][mask].mean() - p_lab[:, :, ch][mask].mean())
+        p_lab[:, :, ch] = np.clip(p_lab[:, :, ch] + delta * strength, 0, 255)
+    # 亮度只校正 25%，保留牙齿/唇缘对比度
+    delta_l = float(f_lab[:, :, 0][mask].mean() - p_lab[:, :, 0][mask].mean())
+    p_lab[:, :, 0] = np.clip(p_lab[:, :, 0] + delta_l * 0.25, 0, 255)
+    return cv2.cvtColor(p_lab.astype(np.uint8), cv2.COLOR_LAB2BGR)
+
+
+def _sharpen(img, amount: float = 0.35, sigma: float = 1.2):
+    """轻量 unsharp mask，提升口唇边缘清晰度（避免过度锐化产生噪点）。"""
+    blur = cv2.GaussianBlur(img, (0, 0), sigma)
+    return cv2.addWeighted(img, 1.0 + amount, blur, -amount, 0)
+
+
 def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None, model_path=None) -> dict:
     """照片 + 老杨音频 → 真口型说话人视频（整脸，音频原样合入）。
 
@@ -287,14 +367,25 @@ def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None,
     if out.suffix.lower() != ".mp4":
         raise ValueError("口型视频仅支持 mp4 输出")
     out.parent.mkdir(parents=True, exist_ok=True)
-    im, (x1, y1, x2, y2) = find_face_box(photo_p, o["box"], o["pad_bottom"])
+    im, (x1, y1, x2, y2) = find_face_box(photo_p, o["box"], o["pad_bottom"], o["tight_box"])
     face = im[y1:y2, x1:x2]
-    face_resized = cv2.resize(face, (o["img_size"], o["img_size"]))
+    face_resized = cv2.resize(face, (o["img_size"], o["img_size"]), interpolation=cv2.INTER_AREA)
     # 构造 Wav2Lip 6 通道输入：下半遮罩 3 通道 + 完整 3 通道
     masked = face_resized.copy()
     masked[o["img_size"] // 2:, :] = 0
     img6 = np.concatenate((masked, face_resized), axis=2) / 255.0
     img_batch = np.transpose(img6[None, ...], (0, 3, 1, 2)).astype(np.float32)  # (1,6,96,96)
+    # 贴合羽化：ellipse 只替换口周软边（无下颌接缝），linear 保留旧水平渐变
+    if o["blend_mode"] == "ellipse":
+        alpha = ellipse_alpha(face.shape)
+    else:
+        # 注意变量名不可与人脸框 y1 重名，否则回执 face_box 会被污染
+        fy0, fy1 = int(face.shape[0] * 0.48), int(face.shape[0] * 0.56)
+        alpha = np.zeros((face.shape[0], 1, 1), dtype=np.float32)
+        alpha[fy0:fy1, :, :] = np.linspace(0.0, 1.0, fy1 - fy0, dtype=np.float32)[:, None, None]
+        alpha[fy1:, :, :] = 1.0
+    log.info("画质参数：羽化=%s / Lab色度匹配=%s / 锐化=%.2f",
+             o["blend_mode"], o["color_match"], o["sharpness"])
 
     wav = load_wav(audio_p, HP["sample_rate"])
     mel = melspectrogram(wav)
@@ -321,18 +412,17 @@ def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None,
         raise ValueError("无法初始化临时视频写入器")
     try:
         in_names = [i.name for i in sess.get_inputs()]
-        # 羽化带：保留上 48% 原图（额头/眼睛/眼镜全清晰），48%~56% 渐变过渡，下半用 Wav2Lip 重绘
-        # 注意变量名不可与人脸框 y1 重名，否则回执 face_box 会被污染
-        fy0, fy1 = int(face.shape[0] * 0.48), int(face.shape[0] * 0.56)
-        alpha = np.zeros((face.shape[0], 1, 1), dtype=np.float32)
-        alpha[fy0:fy1, :, :] = np.linspace(0.0, 1.0, fy1 - fy0, dtype=np.float32)[:, None, None]
-        alpha[fy1:, :, :] = 1.0
         for idx, chunk in enumerate(mel_chunks):
             mel_batch = chunk[None, None, :, :].astype(np.float32)  # (1,1,80,16)，与 ONNX mel 签名一致
             pred = sess.run(None, {in_names[0]: mel_batch, in_names[1]: img_batch})[0][0]  # (3,96,96)
             pred = np.clip(pred.transpose(1, 2, 0) * 255.0, 0, 255).astype(np.uint8)
-            pred = cv2.resize(pred, (face.shape[1], face.shape[0]))
-            # 羽化混合：只替换嘴/下巴区域，保真眼睛眼镜，避免明显接缝
+            pred = cv2.resize(pred, (face.shape[1], face.shape[0]), interpolation=cv2.INTER_CUBIC)
+            # 画质修复：先 Lab 色度匹配抑制紫黑，再轻度锐化提升口唇边缘清晰度
+            if o["color_match"]:
+                pred = _match_color(face, pred, alpha)
+            if o["sharpness"] > 0:
+                pred = _sharpen(pred, o["sharpness"])
+            # 羽化混合：只替换口周区域，保真眼睛眼镜与脸颊下颌轮廓
             frame = (face.astype(np.float32) * (1.0 - alpha) + pred.astype(np.float32) * alpha).astype(np.uint8)
             writer.write(frame)  # cv2.VideoWriter 接收 BGR
             if idx % 50 == 0:
@@ -357,7 +447,7 @@ def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None,
     log.info("真口型说话人视频完成：%s（%d 帧 / %.2fs）", out.name, len(mel_chunks), dur)
     return {"schema": LIPSYNC_SCHEMA, "kind": "lipsync", "frames": len(mel_chunks),
             "duration_sec": dur, "face_box": [x1, y1, x2, y2], "fps": fps,
-            "model": "wav2lip.onnx", "output": str(out), "ok": True}
+            "options": o, "model": "wav2lip.onnx", "output": str(out), "ok": True}
 
 
 def _mask_png(path: Path, size: int, shape: str) -> None:
@@ -449,6 +539,7 @@ def format_report(report: dict) -> str:
         f"  照片: {report.get('photo')}",
         f"  成品: {report.get('dst')}",
         f"  角落/形状/帧率: {o.get('corner')} / {o.get('shape')} / {report.get('fps')}fps",
+        f"  画质: 羽化={o.get('blend_mode')} / Lab色度匹配={o.get('color_match')} / 锐化={o.get('sharpness')} / 紧致框={o.get('tight_box')}",
         f"  人脸框: {report.get('face_box')} / 口型帧数: {report.get('frames')}",
         *[f"  {k}: {'OK' if val else 'FAIL'}" for k, val in report.get("checks", {}).items()],
         "结论: PASS" if report.get("ok") else "结论: FAIL",

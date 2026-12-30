@@ -600,7 +600,9 @@ def _cmd_lipsync(args: argparse.Namespace) -> int:
     """lipsync：照片真口型角落出镜（Wav2Lip ONNX），退出码 0/1/2。"""
     from viralpipe.lipsync import dump_report, format_report, overlay_lipsync
     opts = {"corner": args.corner, "shape": args.shape, "fps": args.fps,
-            "size_ratio": args.size_ratio, "margin_ratio": args.margin_ratio}
+            "size_ratio": args.size_ratio, "margin_ratio": args.margin_ratio,
+            "blend_mode": args.blend_mode, "color_match": not args.no_color_match,
+            "sharpness": args.sharpness, "tight_box": not args.no_tight_box}
     try:
         rec = overlay_lipsync(args.video, args.photo, args.out_file, options=opts,
                               audio=args.audio, model_path=args.model_path)
@@ -887,9 +889,16 @@ def main(argv: list[str] | None = None) -> int:
     p_ls.add_argument("--audio", default=None, help="可选独立驱动音频（缺省从视频抽音轨）")
     p_ls.add_argument("--corner", choices=["top_left", "top_right", "bottom_left", "bottom_right"], default=None)
     p_ls.add_argument("--shape", choices=["rounded", "circle"], default=None)
-    p_ls.add_argument("--fps", type=int, default=None, help="口型帧率（默认 12）")
+    p_ls.add_argument("--fps", type=int, default=None, help="口型帧率（默认 24）")
     p_ls.add_argument("--size-ratio", dest="size_ratio", type=float, default=None)
     p_ls.add_argument("--margin-ratio", dest="margin_ratio", type=float, default=None)
+    p_ls.add_argument("--blend-mode", dest="blend_mode", choices=["ellipse", "linear"], default=None,
+                      help="贴合羽化：ellipse 口周软边（默认）/ linear 水平渐变")
+    p_ls.add_argument("--no-color-match", dest="no_color_match", action="store_true",
+                      help="关闭 Lab 色度匹配（默认开启以抑制紫黑唇色）")
+    p_ls.add_argument("--sharpness", type=float, default=None, help="锐化强度 0~1（默认 0.35）")
+    p_ls.add_argument("--no-tight-box", dest="no_tight_box", action="store_true",
+                      help="关闭 YuNet 5 点紧致脸框，使用旧检测框")
     p_ls.add_argument("--model-path", dest="model_path", default=None, help="wav2lip.onnx 路径（缺省用户目录）")
     p_ls.add_argument("--out", default=None, help="输出 JSON 回执路径")
     p_ls.add_argument("--report", default=None, help="输出可读文本回执路径")

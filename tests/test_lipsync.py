@@ -63,8 +63,11 @@ def _make_video(path: Path, seconds=1.0):
 def test_resolve_lipsync_options_validation():
     """默认值合法，非法枚举/越界/未知键明确报错。"""
     o = LS.resolve_lipsync_options()
-    assert o["fps"] == 12 and o["corner"] == "top_right" and o["shape"] == "rounded"
+    assert o["fps"] == 24 and o["corner"] == "top_right" and o["shape"] == "rounded"
+    assert o["blend_mode"] == "ellipse" and o["color_match"] is True and o["tight_box"] is True
+    assert o["sharpness"] == pytest.approx(0.35)
     assert LS.resolve_lipsync_options({"corner": "bottom_left", "fps": 20})["fps"] == 20
+    assert LS.resolve_lipsync_options({"blend_mode": "linear", "sharpness": 0.0})["blend_mode"] == "linear"
     with pytest.raises(ValueError, match="未知口型参数"):
         LS.resolve_lipsync_options({"nope": 1})
     with pytest.raises(ValueError, match="角落须为"):
@@ -73,6 +76,26 @@ def test_resolve_lipsync_options_validation():
         LS.resolve_lipsync_options({"img_size": 128})
     with pytest.raises(ValueError, match="人脸框须为"):
         LS.resolve_lipsync_options({"box": (10, 20, 10, 80)})
+    with pytest.raises(ValueError, match="blend_mode 须为"):
+        LS.resolve_lipsync_options({"blend_mode": "radial"})
+    with pytest.raises(ValueError, match="sharpness 须在"):
+        LS.resolve_lipsync_options({"sharpness": 2.0})
+    with pytest.raises(ValueError, match="tight_box 须为布尔值"):
+        LS.resolve_lipsync_options({"tight_box": "yes"})
+
+
+def test_quality_helpers_ellipse_color_sharp():
+    """画质三件套：椭圆羽化中心强边缘零、Lab 色度匹配与锐化保持形状。"""
+    a = LS.ellipse_alpha((200, 200))
+    assert a.shape == (200, 200, 1)
+    assert float(a[146, 100, 0]) == pytest.approx(1.0)
+    assert float(a[0, 0, 0]) == 0.0
+    face = np.full((120, 120, 3), (150, 160, 170), dtype=np.uint8)
+    pred = np.full((120, 120, 3), (170, 120, 200), dtype=np.uint8)
+    matched = LS._match_color(face, pred, LS.ellipse_alpha(face.shape))
+    assert matched.shape == pred.shape
+    assert abs(float(matched[:, :, 1].mean()) - 160.0) < abs(float(pred[:, :, 1].mean()) - 160.0)
+    assert LS._sharpen(face, 0.35).shape == face.shape
 
 
 def test_melspectrogram_shape_and_silence(tmp_path):
