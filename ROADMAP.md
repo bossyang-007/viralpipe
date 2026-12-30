@@ -116,6 +116,7 @@
 - 竞品雷达四查新增 backlog（2026-12-20）：video 镜头停留时长参数化（借鉴 article2media「末元素至少留 1.1 秒」）、voice 合成后逐句自检重做（错字/截断/削波）、多配色主题候选封面（同一数据一次出多版）。
 - push 备忘：GitHub（origin）自 2026-12-20 起持续被 TLS 拦截（schannel CRYPT_E_NO_REVOCATION_CHECK），Gitee 主远程每轮正常同步；GitHub 补推待网络环境变化时重试，本地提交均已在 Gitee 落库不丢失。
 - 2026-12-30（阶段 20 轮）三端同步：gitee + GitHub head 均 954c847（GitHub 首发 443 超时两次，第三次重试即通），PyPI 0.14.0 构建 twine check PASSED + 上传成功 https://pypi.org/project/viralpipe/0.14.0/。
+- 2026-12-30（阶段 21 轮）三端同步：gitee + GitHub head 均 b4e93ba（GitHub 首发 443 超时两次，第三次重试即通）；PyPI 0.15.0 twine check PASSED + 上传成功 https://pypi.org/project/viralpipe/0.15.0/；构建仅有 setuptools license TOML 表弃用警告（截止 2027-02-18），不影响发布。
 - 真口型模型外置与许可（2026-12-30）：`~/viralpipe_models/lipsync/wav2lip.onnx`（138.5MB，研究/非商业用途）+ `face_detection_yunet_2023mar.onnx`（228KB，OpenCV Zoo），环境变量 `VP_LIPSYNC_MODEL_DIR` 可改路径；不打包进 exe/PyPI。运行依赖 `opencv-python-headless>=5.1`（兼容 NumPy 2）与 `onnxruntime`（已装）。CPU 约 0.07 秒/帧，12fps 下 15 秒视频口型推理约 16 秒。
 
 ## 约定
