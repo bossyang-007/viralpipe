@@ -495,7 +495,7 @@ def build(cfg):
     if not segs:
         import shutil
         shutil.copy(silent, voice_path)  # 无旁白时直接交付无声版
-        print(f"[voice] 无旁白，直接复制无声版 -> {voice_path}")
+        print(f"[voice] 警告：无旁白配置，直接交付无声版 -> {voice_path}")
         return
     rate = cfg.get("voice_rate", 2)
     engine = cfg.get("voice_engine", "xiaoxiao")  # xiaoxiao(默认最佳) / neural(Google备选) / sapi(降级机械音)
@@ -552,6 +552,10 @@ def build(cfg):
     if r.returncode != 0:
         print("FFMPEG ERR:", r.stderr[-1500:]); raise SystemExit(1)
     print(f"[voice] {voice_path} ({voice_path.stat().st_size/1024/1024:.2f} MB)")
+    # 最终成片音轨门禁（2026-12-31 缺陷回流）：实测音轨存在、非静音、音画同步，拦住无声成片
+    from viralpipe.audio_check import assert_audio_ok, format_report as audio_report
+    audio_rec = assert_audio_ok(voice_path)
+    print("[voice] 音轨门禁 PASS：", audio_report(audio_rec).replace("\n", " | "))
     print("[done] 交付：", voice_path, "（供本地HTML/视频号）", gif_path, "（供公众号正文）")
 
 

@@ -144,5 +144,11 @@ def build_video(title: str, narrations: list[str], voice_id: str, out_dir: Path,
         else:
             from viralpipe.avatar import overlay_avatar
             overlay_avatar(mp4, avatar, options=avatar_options)
+    # 最终成片音轨门禁（2026-12-31 缺陷回流）：桌面端出片同样必须实测有声
+    from viralpipe.audio_check import assert_audio_ok
+    qc = assert_audio_ok(mp4)
+    log.info("成片音轨门禁 PASS：codec=%s mean=%sdB max=%sdB 静音占比=%.1f%%",
+             qc["stream"]["codec"], qc["level"]["mean_db"], qc["level"]["max_db"],
+             qc["silence"]["ratio"] * 100)
     log.info("视频生成完成：%s", mp4)
     return mp4

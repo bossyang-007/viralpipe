@@ -373,8 +373,13 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # 视频链路长，任何异常都明确回传，不崩服务
             log.exception("视频生成失败")
             return {"ok": False, "error": f"视频生成失败：{e}"}
+        # 出片后实测音轨（2026-12-31 缺陷回流）：无声成片绝不交付给桌面端
+        from viralpipe.audio_check import assert_audio_ok
+        qc = assert_audio_ok(mp4)
         return {"ok": True, "file": str(mp4), "voice_id": vid,
-                "voice_name": profile["name"], "segments": len(narrations)}
+                "voice_name": profile["name"], "segments": len(narrations),
+                "audio_qc": {"codec": qc["stream"]["codec"], "mean_db": qc["level"]["mean_db"],
+                             "max_db": qc["level"]["max_db"], "silence_ratio": qc["silence"]["ratio"]}}
 
 
 def serve(host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) -> None:

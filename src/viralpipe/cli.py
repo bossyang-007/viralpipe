@@ -617,6 +617,28 @@ def _cmd_lipsync(args: argparse.Namespace) -> int:
     return 0 if rec["ok"] else 1
 
 
+def _cmd_audio_check(args: argparse.Namespace) -> int:
+    """audio-check：最终成片音轨实测门禁，退出码 0=PASS / 1=FAIL / 2=参数错误。"""
+    from viralpipe.audio_check import check_video_audio, dump_report, format_report
+    limits = {}
+    for key, val in (("min_mean_db", args.min_mean_db), ("min_max_db", args.min_max_db),
+                     ("max_silence_ratio", args.max_silence_ratio),
+                     ("max_sync_delta_sec", args.max_sync_delta)):
+        if val is not None:
+            limits[key] = val
+    try:
+        rec = check_video_audio(args.video, limits=limits or None, strict=args.strict)
+    except ValueError as e:
+        log.error("音轨门禁参数或解码错误: %s", e)
+        return 2
+    if args.out:
+        dump_report(rec, args.out, as_json=args.out.lower().endswith(".json"))
+    if args.report:
+        dump_report(rec, args.report)
+    log.info("\n%s", format_report(rec))
+    return 0 if rec["ok"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     """命令行主入口：argparse 多子命令分发。
 
@@ -916,6 +938,18 @@ def main(argv: list[str] | None = None) -> int:
     p_ls.add_argument("--out", default=None, help="输出 JSON 回执路径")
     p_ls.add_argument("--report", default=None, help="输出可读文本回执路径")
     p_ls.set_defaults(func=_cmd_lipsync)
+
+    # audio-check：最终成片音轨门禁（2026-12-31 缺陷回流，拦截无声成片）
+    p_ac = sub.add_parser("audio-check", help="实测成片音轨是否存在、非静音、音画同步")
+    p_ac.add_argument("--video", required=True, help="最终成片 mp4")
+    p_ac.add_argument("--strict", action="store_true", help="警告也判不通过")
+    p_ac.add_argument("--min-mean-db", dest="min_mean_db", type=float, default=None)
+    p_ac.add_argument("--min-max-db", dest="min_max_db", type=float, default=None)
+    p_ac.add_argument("--max-silence-ratio", dest="max_silence_ratio", type=float, default=None)
+    p_ac.add_argument("--max-sync-delta", dest="max_sync_delta", type=float, default=None)
+    p_ac.add_argument("--out", default=None, help="输出回执（.json 或 .txt）")
+    p_ac.add_argument("--report", default=None, help="输出可读文本回执")
+    p_ac.set_defaults(func=_cmd_audio_check)
 
     args = p.parse_args(argv)
     return args.func(args)

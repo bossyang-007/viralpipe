@@ -283,9 +283,16 @@ def overlay_avatar(video, photo, dst=None, options: dict = None, *,
     if abs(out_dur - dur) > 0.3:
         errors.append({"severity": "error", "code": "duration_mismatch", "target": out.name,
                        "detail": f"成品 {out_dur}s 与原片 {dur}s 偏差超过 0.3s"})
+    # 成片音轨门禁（2026-12-31 缺陷回流）：-c:a copy 不等于有声音，实测非静音后才替换成品
+    from viralpipe.audio_check import assert_audio_ok
+    audio_qc = assert_audio_ok(tmp)
     ok = not errors
     tmp.replace(out)
     rec = {"schema": AVATAR_SCHEMA, "kind": "avatar", "check": "照片角落出镜",
+           "audio_qc": {"ok": audio_qc["ok"], "codec": audio_qc["stream"]["codec"],
+                        "mean_db": audio_qc["level"]["mean_db"], "max_db": audio_qc["level"]["max_db"],
+                        "silence_ratio": audio_qc["silence"]["ratio"],
+                        "sync_delta_sec": audio_qc["sync_delta_sec"]},
            "src": str(v), "photo": str(ph), "dst": str(out), "options": opts,
            "duration_sec": dur, "frames": rendered_frames, "mean_energy": mean_energy,
            "speaking_ratio": speaking_ratio, "mode": "external" if external_provider else "audio_energy",

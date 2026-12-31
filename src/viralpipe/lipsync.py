@@ -621,8 +621,15 @@ def overlay_lipsync(video, photo, dst=None, options: dict = None, *,
         if abs(out_dur - dur) > 0.3:
             tmp.unlink(missing_ok=True)
             raise ValueError(f"成品时长 {out_dur}s 与原片 {dur}s 偏差超过 0.3s")
+        # 成片音轨门禁（2026-12-31 缺陷回流）：不再把 -c:a copy 当成「一定有声音」，实测通过后才替换成品
+        from viralpipe.audio_check import assert_audio_ok
+        audio_qc = assert_audio_ok(tmp)
         tmp.replace(out)
     rec = {"schema": LIPSYNC_SCHEMA, "kind": "lipsync_overlay", "check": "照片真口型角落出镜",
+           "audio_qc": {"ok": audio_qc["ok"], "codec": audio_qc["stream"]["codec"],
+                        "mean_db": audio_qc["level"]["mean_db"], "max_db": audio_qc["level"]["max_db"],
+                        "silence_ratio": audio_qc["silence"]["ratio"],
+                        "sync_delta_sec": audio_qc["sync_delta_sec"]},
            "src": str(v), "photo": str(ph), "dst": str(out), "options": o,
            "duration_sec": dur, "frames": info["frames"], "fps": o["fps"],
            "model": info["model"], "face_box": info["face_box"],
