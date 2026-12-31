@@ -21,7 +21,8 @@
 # 版本升级 0.14.0 → 0.15.0：Wav2Lip ONNX 真口型角落出镜——音频梅尔谱逐帧重绘唇形（lipsync 模块）
 # 版本升级 0.17.0 → 0.18.0：GFPGAN 1.4 ONNX 面部细节增强后端——保口型的高频细节叠加（enhance 模块）
 # 版本升级 0.18.0 → 0.19.0：最终成片音轨实测门禁——拦截无声/静音成片流出（audio_check 模块）
-__version__ = "0.19.0"
+# 版本升级 0.19.0 → 0.20.0：真口型时序自然度与音字同步——递推参考/零相位平滑/mel插值/字幕实测发声对齐
+__version__ = "0.20.0"
 
 # 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
 from . import article, audio_check, avatar, draw, enhance, ledger, lipsync, manifest, mastering, mixing, narration, qc, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
@@ -69,7 +70,7 @@ from .avatar import (  # noqa: F401
 # 照片真口型出镜（阶段21）：Wav2Lip ONNX 音频梅尔谱逐帧重绘唇形
 from .lipsync import (  # noqa: F401
     LIPSYNC_DEFAULTS, LIPSYNC_SCHEMA, check_env as lipsync_check_env,
-    melspectrogram, overlay_lipsync, synth_talking_head,
+    mel_windows, melspectrogram, mouth_sync_metrics, overlay_lipsync, synth_talking_head,
 )
 
 # 面部细节增强（阶段24）：GFPGAN 1.4 ONNX 高频细节叠加，提升唇部细节同时保住口型

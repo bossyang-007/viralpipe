@@ -605,7 +605,9 @@ def _cmd_lipsync(args: argparse.Namespace) -> int:
             "sharpness": args.sharpness, "tight_box": not args.no_tight_box,
             "full_head": not args.no_full_head,
             "enhance": args.enhance, "enhance_mode": args.enhance_mode,
-            "enhance_strength": args.enhance_strength, "enhance_model": args.enhance_model}
+            "enhance_strength": args.enhance_strength, "enhance_model": args.enhance_model,
+            "recurrent": args.recurrent, "temporal_smooth": args.temporal_smooth,
+            "mel_interp": not args.no_mel_interp}
     try:
         rec = overlay_lipsync(args.video, args.photo, args.out_file, options=opts,
                               audio=args.audio, model_path=args.model_path)
@@ -934,6 +936,12 @@ def main(argv: list[str] | None = None) -> int:
                       help="增强强度 0~1（默认 0.65）")
     p_ls.add_argument("--enhance-model", dest="enhance_model", default=None,
                       help="GFPGAN 权重路径（缺省在模型目录按候选顺序查找）")
+    p_ls.add_argument("--recurrent", dest="recurrent", action="store_true",
+                      help="启用实验性递推参考帧（默认关闭：长片实测会偏离参考照并提前 5 帧）")
+    p_ls.add_argument("--temporal-smooth", dest="temporal_smooth", type=float, default=None,
+                      help="零相位双向时域平滑强度 0~1（默认 0.45，0=关）")
+    p_ls.add_argument("--no-mel-interp", dest="no_mel_interp", action="store_true",
+                      help="关闭 mel 浮点插值取窗（默认开启，消除 3/3/4 帧阶梯跳变）")
     p_ls.add_argument("--model-path", dest="model_path", default=None, help="wav2lip.onnx 路径（缺省用户目录）")
     p_ls.add_argument("--out", default=None, help="输出 JSON 回执路径")
     p_ls.add_argument("--report", default=None, help="输出可读文本回执路径")

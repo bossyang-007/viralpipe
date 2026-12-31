@@ -96,8 +96,42 @@ def ease(t):
     return t * t * (3 - 2 * t)
 
 
-def type_k(t, a, b, text, delay=0.3, fill=0.72):
-    """打字机字数：段长自适应，delay秒后开始，段长fill比例内打完"""
+def speech_bounds(path, sr=16000, win_ms=20):
+    """实测音频有效发声起止（秒）：按峰值 8% 阈值取第一个/最后一个发声窗。
+
+    老杨克隆音色无字级时间戳，用实测发声区间驱动打字机字幕起止，
+    比经验 delay/fill 更贴合真实语速与停顿（阶段26 缺陷回流）。
+    """
+    import subprocess  # 本地 ffmpeg 解码，零网络依赖
+    import numpy as np
+    cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-i", str(path),
+           "-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"]
+    r = subprocess.run(cmd, capture_output=True)
+    if r.returncode != 0 or not r.stdout:
+        return None
+    wav = np.frombuffer(r.stdout, dtype=np.float32)
+    hop = max(1, int(sr * win_ms / 1000))
+    n = len(wav) // hop
+    if n < 2:
+        return None
+    rms = np.sqrt(np.mean(wav[:n * hop].reshape(n, hop) ** 2, axis=1))
+    peak = float(rms.max())
+    if peak < 1e-5:
+        return None
+    thr = max(0.004, peak * 0.08)
+    active = np.flatnonzero(rms >= thr)
+    if len(active) == 0:
+        return None
+    return (round(float(active[0] * hop / sr), 3),
+            round(float((active[-1] + 1) * hop / sr), 3))
+
+
+def type_k(t, a, b, text, delay=0.3, fill=0.72, speech=None):
+    """打字机字数：优先按实测发声区间起止，否则退回段长自适应 delay/fill"""
+    if speech:
+        s0, s1 = speech
+        span = max(0.1, s1 - s0)
+        return int(max(0, min(len(text), (t - a - s0) / span * len(text))))
     span = max(0.1, (b - a) * fill)
     return int(max(0, min(len(text), (t - a - delay) / span * len(text))))
 
@@ -250,7 +284,8 @@ def draw_segment(t, a, b, idx, seg):
             # 打字机节奏参数可由 timeline.plan_timeline(mode="retime") 按实测时长反推写回
             kk = (subtitle_k(wt, sub, t - a) if wt
                   else type_k(t, a, b, sub, delay=seg.get("typewriter_delay", 0.9),
-                              fill=seg.get("typewriter_fill", 0.85)))
+                              fill=seg.get("typewriter_fill", 0.85),
+                              speech=seg.get("_speech")))
             shown = sub[:kk]
             d.rounded_rectangle([72, 470, 1150, 566], radius=14, fill=hexrgb(C["card"]))
             for bi in range(5):
@@ -274,7 +309,8 @@ def draw_segment(t, a, b, idx, seg):
         wt = seg.get("_word_times")  # 字级时间戳：有则按真实发音进度显形
         k = (subtitle_k(wt, sub, t - a) if wt
              else type_k(t, a, b, sub, delay=seg.get("typewriter_delay", 0.3),
-                         fill=seg.get("typewriter_fill", 0.8)))
+                         fill=seg.get("typewriter_fill", 0.8),
+                         speech=seg.get("_speech")))
         for li, ln in enumerate(wrap_cn(d, sub[:k], font(24), 1080)[:3]):
             d.text((84, 372 + li * 40), ln, font=font(24), fill=hexrgb(C["ink"]))
         d.text((84, 560), seg.get("tip", ""), font=font(18), fill=hexrgb(C["gray"]))
@@ -289,7 +325,8 @@ def draw_segment(t, a, b, idx, seg):
         d.text((744, 152), seg.get("cmd_title", "可直接复制的指令"), font=font(20, True), fill=hexrgb(C["orange"]))
         cmd = seg.get("cmd", "")
         k = type_k(t, a, b, cmd, delay=seg.get("typewriter_delay", 0.4),
-                   fill=seg.get("typewriter_fill", 0.85))
+                   fill=seg.get("typewriter_fill", 0.85),
+                   speech=seg.get("_speech"))
         cnt = 0; yy = 196
         for ln in wrap_cn(d, cmd, font(18), 390):
             show = ""
@@ -462,6 +499,23 @@ def build(cfg):
     silent = outdir / f"{stem}_silent.mp4"
     gif_path = outdir / f"{stem}.gif"
     voice_path = outdir / f"{stem}.mp4"
+
+    # 阶段26：先测每段音频有效发声区间，字幕打字机与真实说话起止严格对齐
+    _audiodir = Path(cfg["audio_dir"]) if cfg.get("audio_dir") else outdir / "audio"
+    _prefix = cfg.get("audio_prefix", "")
+    for _idx, _seg in enumerate(cfg["segments"]):
+        if not _seg.get("narration"):
+            continue
+        _cands = [seg_audio_path(_audiodir, _idx, _prefix, ".mp3")]
+        if _prefix:
+            _cands.append(seg_audio_path(_audiodir, _idx, "", ".mp3"))
+        for _cand in _cands:
+            if _cand.exists() and _cand.stat().st_size > 2000:
+                _bounds = speech_bounds(_cand)
+                if _bounds:
+                    _seg["_speech"] = _bounds
+                    print(f"[subtitle] seg{_idx:02d} 实测发声 {_bounds[0]:.2f}s..{_bounds[1]:.2f}s")
+                break
 
     # 1) 合成无声 mp4
     writer = imageio_ffmpeg.write_frames(

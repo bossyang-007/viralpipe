@@ -48,7 +48,8 @@ def _make_face_photo(path: Path):
     for y in range(320):
         for x in range(0, 320, 2):
             arr[y, x] = (200, 170, 150) if (y // 8 + x // 8) % 2 == 0 else (120, 100, 90)
-    cv2.imwrite(str(path), arr)
+    # OpenCV imwrite 在中文路径上会静默失败，测试夹具统一用 PIL 落盘（与生产代码规范一致）
+    Image.fromarray(cv2.cvtColor(arr, cv2.COLOR_BGR2RGB)).save(path)
     return path
 
 

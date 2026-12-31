@@ -50,6 +50,9 @@ LIPSYNC_DEFAULTS = {
     "enhance_mode": "blend",   # blend=口周椭圆内融入 GFPGAN（默认）/ detail=只叠高频细节
     "enhance_strength": 1.0,   # 增强强度 0~1（blend 1.0=椭圆羽化边内全用增强结果）
     "enhance_model": None,     # 可选 GFPGAN 权重路径（缺省按候选顺序在模型目录找）
+    "recurrent": False,        # 递推参考默认关：长片实测会让模型偏离参考照并提前 5 帧（仅留实验开关）
+    "temporal_smooth": 0.45,   # 零相位双向时域平滑强度 0~1（0=关，无额外延迟；长片平衡最优）
+    "mel_interp": True,        # mel 浮点插值取窗，消除 int(i*80/fps) 的 3/3/4 帧阶梯跳变
 }
 
 # Wav2Lip ONNX 音频超参（与 instant-high/wav2lip-onnx/hparams.py 逐项一致）
@@ -107,10 +110,15 @@ def resolve_lipsync_options(overrides: dict = None) -> dict:
             if not (0 <= int(value) <= 60):
                 raise ValueError(f"pad_bottom 须在 [0,60]，实得 {value!r}")
             opts[key] = int(value)
-        elif key in ("tight_box", "color_match", "full_head"):
+        elif key in ("tight_box", "color_match", "full_head", "recurrent", "mel_interp"):
             if not isinstance(value, bool):
                 raise ValueError(f"{key} 须为布尔值，实得 {value!r}")
             opts[key] = value
+        elif key == "temporal_smooth":
+            num = float(value)
+            if not (0.0 <= num <= 1.0):
+                raise ValueError(f"temporal_smooth 须在 [0,1]，实得 {value!r}")
+            opts[key] = num
         elif key == "blend_mode":
             if value not in ("ellipse", "linear"):
                 raise ValueError(f"blend_mode 须为 ellipse/linear，实得 {value!r}")
@@ -232,6 +240,110 @@ def load_wav(path, sr: int = 16000) -> np.ndarray:
     if len(wav) == 0:
         raise ValueError(f"音频为空：{path}")
     return wav
+
+
+def mel_windows(mel: np.ndarray, fps: int, step: int = 16, interp: bool = True) -> list[np.ndarray]:
+    """按 Wav2Lip 约定（每视频帧 80/fps 个 mel 帧）切出 16 帧窗口。
+
+    interp=True 时按浮点起点线性插值，消除 int(i*80/fps) 在 3/3/4 帧间跳变
+    带来的输入阶梯；窗口相对时间位置与官方 datagen 一致（不改口型提前/滞后）。
+    """
+    total = mel.shape[1]
+    mult = 80.0 / fps
+    if total < step:
+        raise ValueError("音频过短，无法提取口型 mel 窗口")
+    count = max(1, int(math.floor((total - step) / mult)) + 1)
+    starts = np.arange(count, dtype=np.float32) * mult
+    starts = np.minimum(starts, total - step)  # 尾部窗口对齐到音频末尾
+    out = []
+    for s in starts:
+        if interp:
+            base = int(math.floor(s))
+            frac = np.float32(s - base)
+            b1 = min(base + 1, total - 1)
+            out.append(mel[:, base:base + step] * (1.0 - frac) + mel[:, b1:b1 + step] * frac)
+        else:
+            base = int(s)
+            out.append(mel[:, base:base + step])
+    return out
+
+
+def _zero_phase_smooth(roi: np.ndarray, strength: float) -> np.ndarray:
+    """零相位双向时域平滑（shape: T×H×W×3）：抑制逐帧唇形抖动且不引入延迟。
+
+    先做对称三帧核，再做前向/后向 EMA 平均；两次滤波均双向对称，
+    因此峰值时刻与原始音频严格对齐，不会让口型慢半拍。
+    """
+    if strength <= 0.0 or roi.shape[0] < 3:
+        return roi
+    w = 0.25 * strength  # 最大 0.25，保证中心权重 >=0.5
+    padded = np.concatenate((roi[:1], roi, roi[-1:]), axis=0)
+    sm = w * padded[:-2] + (1.0 - 2.0 * w) * padded[1:-1] + w * padded[2:]
+    beta = 0.35 * strength
+    fwd = np.empty_like(sm)
+    fwd[0] = sm[0]
+    for i in range(1, len(sm)):
+        fwd[i] = beta * fwd[i - 1] + (1.0 - beta) * sm[i]
+    bwd = np.empty_like(sm)
+    bwd[-1] = sm[-1]
+    for i in range(len(sm) - 2, -1, -1):
+        bwd[i] = beta * bwd[i + 1] + (1.0 - beta) * sm[i]
+    return 0.5 * (fwd + bwd)
+
+
+def mouth_sync_metrics(video, audio, mouth_box=None, fps: int = 24) -> dict:
+    """客观实测唇部动作与音频包络：相关性、最佳延迟(帧)、帧间抖动。
+
+    mouth_box=(x1,y1,x2,y2) 为 512×512 画布中的嘴部 ROI；缺省用整头画布口周比例。
+    仅作观测与自检回执，不因代理指标误杀正常成片。
+    """
+    import subprocess  # 仅在调用指标时解码，避免导入开销
+    v, a = Path(video), Path(audio)
+    if not v.exists() or not a.exists():
+        return {"ok": False, "corr": None, "lag_frames": None, "motion": None}
+    if mouth_box is None:
+        x1, y1, x2, y2 = int(512 * 0.43), int(512 * 0.60), int(512 * 0.60), int(512 * 0.76)
+    else:
+        x1, y1, x2, y2 = [int(v) for v in mouth_box]
+    x1, y1 = max(0, x1), max(0, y1)
+    cw, ch = max(8, x2 - x1), max(8, y2 - y1)
+    cmd = [_ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-i", str(v),
+           "-vf", f"crop={cw}:{ch}:{x1}:{y1},scale=48:48",
+           "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    p = subprocess.run(cmd, capture_output=True, check=False)
+    if p.returncode != 0 or len(p.stdout) < 48 * 48 * 3:
+        return {"ok": False, "corr": None, "lag_frames": None, "motion": None}
+    frames = np.frombuffer(p.stdout, dtype=np.uint8).reshape(-1, 48, 48, 3).astype(np.float32)
+    cmd = [_ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-i", str(a),
+           "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"]
+    p = subprocess.run(cmd, capture_output=True, check=False)
+    if p.returncode != 0 or not p.stdout:
+        return {"ok": False, "corr": None, "lag_frames": None, "motion": None}
+    wav = np.frombuffer(p.stdout, dtype=np.float32)
+    n = min(len(frames), int(len(wav) / 16000 * fps))
+    hop = 16000 // fps
+    rms = np.array([np.sqrt(np.mean(wav[i * hop:(i + 1) * hop] ** 2)) for i in range(n)])
+    dark = np.mean(255.0 - frames[:n], axis=(1, 2, 3))
+    signal = np.abs(np.diff(dark))
+    motion = float(np.mean(np.abs(np.diff(frames[:n], axis=0))))
+    if len(signal) < 8 or signal.std() < 1e-6 or rms.std() < 1e-6:
+        return {"ok": True, "corr": 0.0, "lag_frames": 0, "motion": round(motion, 3)}
+    s = (signal - signal.mean()) / signal.std()
+    r = (rms[1:] - rms[1:].mean()) / (rms[1:].std() + 1e-9)
+    best = (-9.0, 0)
+    lim = min(int(2 * fps), len(s) - 1)
+    for lag in range(-lim, lim + 1):
+        if lag >= 0:
+            aa, bb = s[lag:], r[:len(r) - lag]
+        else:
+            aa, bb = s[:len(s) + lag], r[-lag:]
+        if len(aa) < 8:
+            continue
+        c = float(np.mean(aa * bb))
+        if c > best[0]:
+            best = (c, lag)
+    return {"ok": True, "corr": round(best[0], 4), "lag_frames": best[1],
+            "lag_sec": round(best[1] / fps, 3), "motion": round(motion, 3)}
 
 
 def _tight_box_from_landmarks(lm, w: int, h: int):
@@ -463,33 +575,52 @@ def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None,
     wav = load_wav(audio_p, HP["sample_rate"])
     mel = melspectrogram(wav)
     fps = o["fps"]
-    mel_multiplier = 80.0 / fps  # 与 instant-high/wav2lip-onnx 完全一致
-    mel_chunks = []
-    step = o["mel_step"]
-    i = 0
-    while True:
-        start = int(i * mel_multiplier)
-        if start + step > mel.shape[1]:
-            mel_chunks.append(mel[:, mel.shape[1] - step:])
-            break
-        mel_chunks.append(mel[:, start:start + step])
-        i += 1
-    if not mel_chunks:
-        raise ValueError("音频过短，无法提取口型 mel 窗口")
+    mel_chunks = mel_windows(mel, fps, o["mel_step"], o["mel_interp"])
+    log.info("口型 mel 窗口：%d 帧 / 浮点插值=%s / 递推参考=%s / 时域平滑=%.2f",
+             len(mel_chunks), o["mel_interp"], o["recurrent"], o["temporal_smooth"])
     sess = session if session is not None else load_session(model_path)
     tmp = out.with_name(f".{out.stem}.lipsync-tmp.mp4")
     silent = out.with_name(f".{out.stem}.silent-tmp.mp4")
+    # 阶段26：先收集全部 96×96 预测再做零相位平滑，避免逐帧独立重绘导致的唇部抽动
+    preds = []
+    in_names = [i.name for i in sess.get_inputs()]
+    half = o["img_size"] // 2
+    prev_smooth = None
+    for idx, chunk in enumerate(mel_chunks):
+        if o["recurrent"] and prev_smooth is not None:
+            # 递推参考：上半脸锁定原照片（保眼睛/眼镜/发型），下半脸承接上帧平滑后的预测
+            ref_dyn = face_resized.copy()
+            ref_dyn[half:, :] = prev_smooth[half:, :]
+        else:
+            ref_dyn = face_resized
+        masked = ref_dyn.copy()
+        masked[half:, :] = 0
+        img6 = np.concatenate((masked, ref_dyn), axis=2) / 255.0
+        img_batch = np.transpose(img6[None, ...], (0, 3, 1, 2)).astype(np.float32)  # (1,6,96,96)
+        mel_batch = chunk[None, None, :, :].astype(np.float32)  # (1,1,80,16)，与 ONNX mel 签名一致
+        pred = sess.run(None, {in_names[0]: mel_batch, in_names[1]: img_batch})[0][0]  # (3,96,96)
+        pred = np.clip(pred.transpose(1, 2, 0) * 255.0, 0, 255).astype(np.uint8)
+        preds.append(pred)  # 原始预测留待序列级零相位平滑（无延迟输出）
+        if o["recurrent"]:
+            # 仅递推参考做因果 EMA，防止抖动在自回归链路里滚雪球
+            pf = pred.astype(np.float32)
+            prev_smooth = (0.55 * prev_smooth + 0.45 * pf) if prev_smooth is not None else pf
+        if idx % 50 == 0:
+            log.info("口型推理进度：%d / %d 帧", idx + 1, len(mel_chunks))
+    # 零相位双向平滑只作用于下半脸（口周），上半脸逐帧保持原照片像素
+    if o["temporal_smooth"] > 0 and len(preds) >= 3:
+        roi = np.stack([p[half:] for p in preds]).astype(np.float32)
+        sm = _zero_phase_smooth(roi, o["temporal_smooth"])
+        preds = [np.concatenate((preds[i][:half], np.clip(sm[i], 0, 255).astype(np.uint8)), axis=0)
+                 for i in range(len(preds))]
+        log.info("零相位时域平滑完成：%d 帧 / 强度 %.2f", len(preds), o["temporal_smooth"])
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
     writer = cv2.VideoWriter(str(silent), fourcc, fps, (out_w, out_h))
     if not writer.isOpened():
         raise ValueError("无法初始化临时视频写入器")
     try:
-        in_names = [i.name for i in sess.get_inputs()]
         enh_secs = 0.0  # 仅统计增强耗时，写进回执便于评估 CPU 成本
-        for idx, chunk in enumerate(mel_chunks):
-            mel_batch = chunk[None, None, :, :].astype(np.float32)  # (1,1,80,16)，与 ONNX mel 签名一致
-            pred = sess.run(None, {in_names[0]: mel_batch, in_names[1]: img_batch})[0][0]  # (3,96,96)
-            pred = np.clip(pred.transpose(1, 2, 0) * 255.0, 0, 255).astype(np.uint8)
+        for idx, pred in enumerate(preds):
             pred = cv2.resize(pred, (face.shape[1], face.shape[0]), interpolation=cv2.INTER_CUBIC)
             # 画质修复：先 Lab 色度匹配抑制紫黑，再轻度锐化提升口唇边缘清晰度
             if o["color_match"]:
@@ -515,12 +646,10 @@ def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None,
                                            strength=o["enhance_strength"], mask=enh_mask)
                 enh_secs += time.perf_counter() - t_enh
             writer.write(final)
-            if idx % 50 == 0:
-                log.info("口型推理进度：%d / %d 帧", idx + 1, len(mel_chunks))
         if enh_session is not None:
-            enh_info["sec_per_frame"] = round(enh_secs / max(1, len(mel_chunks)), 3)
-            enh_info["frames"] = len(mel_chunks)
-            log.info("面部增强完成：%d 帧 / 平均 %.3fs 每帧", len(mel_chunks), enh_info["sec_per_frame"])
+            enh_info["sec_per_frame"] = round(enh_secs / max(1, len(preds)), 3)
+            enh_info["frames"] = len(preds)
+            log.info("面部增强完成：%d 帧 / 平均 %.3fs 每帧", len(preds), enh_info["sec_per_frame"])
     finally:
         writer.release()  # 异常路径也必须释放句柄，否则 Windows 临时目录删不掉
     # 把原音频按视频长度截齐并封装为 H.264 + AAC
@@ -538,10 +667,21 @@ def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None,
     from viralpipe.mastering import duration_of
     dur = duration_of(tmp)
     tmp.replace(out)
-    log.info("真口型说话人视频完成：%s（%d 帧 / %.2fs）", out.name, len(mel_chunks), dur)
+    # 唇部客观自检：输出嘴部 ROI 与音频包络的相关性、最佳延迟、帧间抖动（阶段26 缺陷回流）
+    if base_canvas is not None:
+        mx1 = paste_x + int(face_out[0] * 0.40)
+        my1 = paste_y + int(face_out[1] * 0.60)
+        mx2 = paste_x + int(face_out[0] * 0.62)
+        my2 = paste_y + int(face_out[1] * 0.78)
+        mouth_box = (mx1, my1, mx2, my2)
+    else:
+        mouth_box = (int(out_w * 0.38), int(out_h * 0.60), int(out_w * 0.62), int(out_h * 0.78))
+    sync = mouth_sync_metrics(out, audio_p, mouth_box=mouth_box, fps=fps)
+    log.info("真口型说话人视频完成：%s（%d 帧 / %.2fs / 唇音相关=%s 延迟=%s帧 抖动=%s）",
+             out.name, len(mel_chunks), dur, sync.get("corr"), sync.get("lag_frames"), sync.get("motion"))
     return {"schema": LIPSYNC_SCHEMA, "kind": "lipsync", "frames": len(mel_chunks),
             "duration_sec": dur, "face_box": [x1, y1, x2, y2], "head_box": list(head_box),
-            "out_size": [out_w, out_h], "fps": fps, "enhance": enh_info,
+            "out_size": [out_w, out_h], "fps": fps, "enhance": enh_info, "mouth_sync": sync,
             "options": o, "model": "wav2lip.onnx", "output": str(out), "ok": True}
 
 
@@ -634,7 +774,7 @@ def overlay_lipsync(video, photo, dst=None, options: dict = None, *,
            "duration_sec": dur, "frames": info["frames"], "fps": o["fps"],
            "model": info["model"], "face_box": info["face_box"],
            "head_box": info.get("head_box"), "out_size": info.get("out_size"),
-           "enhance": info.get("enhance"),
+           "enhance": info.get("enhance"), "mouth_sync": info.get("mouth_sync"),
            "card": {"size": edge, "x": x, "y": y, "main": [main_w, main_h]},
            "checks": {"face_detected": True, "mel_aligned": True, "audio_copied": True,
                       "duration_ok": True}, "errors": [], "warnings": [], "ok": True}
@@ -657,6 +797,8 @@ def format_report(report: dict) -> str:
         f"  画质: 羽化={o.get('blend_mode')} / Lab色度匹配={o.get('color_match')} / 锐化={o.get('sharpness')} / 紧致框={o.get('tight_box')} / 整头保留={o.get('full_head')}",
         f"  面部增强: {report.get('enhance', {}).get('backend')} / 模式={report.get('enhance', {}).get('mode')} / 强度={report.get('enhance', {}).get('strength')} / 权重={report.get('enhance', {}).get('model')} / 单帧={report.get('enhance', {}).get('sec_per_frame')}s",
         f"  人脸框: {report.get('face_box')} / 整头框: {report.get('head_box')} / 口型帧数: {report.get('frames')}",
+        f"  时序稳定: 递推参考={o.get('recurrent')} / 零相位平滑={o.get('temporal_smooth')} / mel插值={o.get('mel_interp')}",
+        f"  唇音实测: 相关性={report.get('mouth_sync', {}).get('corr')} / 延迟={report.get('mouth_sync', {}).get('lag_frames')}帧 / 抖动={report.get('mouth_sync', {}).get('motion')}",
         *[f"  {k}: {'OK' if val else 'FAIL'}" for k, val in report.get("checks", {}).items()],
         "结论: PASS" if report.get("ok") else "结论: FAIL",
     ])
