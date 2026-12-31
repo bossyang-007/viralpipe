@@ -19,6 +19,8 @@
 代码规范：逐行注释、多日志输出、禁用 os 做文件操作（文件走 pathlib、外部命令走 subprocess）。
 """
 import logging  # 多日志输出，便于无人值守排查
+import math  # 均匀采样索引四舍五入（half up，避免 banker's rounding 不对称）
+import statistics  # 中位数决策（确定性抗单帧抖动，不引入随机性）
 from pathlib import Path  # 全部文件操作走 pathlib
 
 import cv2  # 图像缩放、高斯模糊与椭圆蒙版
@@ -175,6 +177,125 @@ def resolve_enhance_options(overrides: dict = None) -> dict:
                 raise ValueError(f"增强参数 {key}={value!r} 超出合法区间 [{lo}, {hi}]")
             opts[key] = num
     return opts
+
+
+# 阶段 27：增强自适应门控（按真实渲染帧清晰度 / 脸框分辨率决定是否启用 GFPGAN 与强度）
+# 动机：GFPGAN 1.4 ONNX 纯 CPU 约 5.4 秒/帧，327 帧要 31 分钟；源图本就清晰时
+# 逐帧增强既浪费算力，还可能引入身份漂移。借鉴 WebRTC video/adaptation 的
+# 「统一信号 → 降级优先序 → 三重去抖」与 CineLogic「拉普拉斯方差清晰度门」，
+# 用确定性数值阈值 + 多样本中位数做一次全片决策，天然不会出现逐帧开关抖动。
+ADAPTIVE_SCHEMA = "viralpipe.adaptive/1.0"  # 门控回执结构版本
+ADAPTIVE_DEFAULTS = {
+    "enabled": False,       # 默认关（逐帧与阶段24一致）；CLI --adaptive / options 显式开启
+    "low": 120.0,           # 拉普拉斯方差低阈值：<= 此值判源图偏糊，给最大增强强度
+    "high": 900.0,          # 高阈值：>= 此值判源图已足够清晰，跳过 GFPGAN 省算力
+    "min_strength": 0.55,   # 中档保底强度（避免插值到接近 0 等于没增强）
+    "min_face_px": 80.0,    # 脸框短边像素下限：太小则 512 放大无收益，跳过并给原因
+    "samples": 5,           # 均匀采样帧数（中位数决策，抗单帧抖动）
+}
+
+
+def resolve_adaptive_options(overrides: dict = None) -> dict:
+    """校验自适应门控参数：非法枚举/越界/未知键直接报 ValueError，不静默回退。"""
+    opts = dict(ADAPTIVE_DEFAULTS)
+    for key, value in (overrides or {}).items():
+        if value is None:
+            continue
+        if key not in opts:
+            raise ValueError(f"未知自适应门控参数 {key!r}，可选：{', '.join(opts)}")
+        if key == "enabled":
+            if not isinstance(value, bool):
+                raise ValueError(f"enabled 须为布尔值，实得 {value!r}")
+            opts[key] = value
+        elif key in ("samples", "min_face_px"):
+            num = int(value) if key == "samples" else float(value)
+            lo, hi = (1, 15) if key == "samples" else (20.0, 1000.0)
+            if not (lo <= num <= hi):
+                raise ValueError(f"门控参数 {key}={value!r} 超出合法区间 [{lo}, {hi}]")
+            opts[key] = num
+        else:
+            num = float(value)
+            lo, hi = (0.0, 10000.0) if key in ("low", "high") else (0.0, 1.0)
+            if not (lo <= num <= hi):
+                raise ValueError(f"门控参数 {key}={value!r} 超出合法区间 [{lo}, {hi}]")
+            opts[key] = num
+    if opts["high"] <= opts["low"]:
+        raise ValueError(f"门控高阈值须大于低阈值，实得 low={opts['low']} high={opts['high']}")
+    return opts
+
+
+def frame_sharpness(frame_bgr: np.ndarray, roi=None) -> dict:
+    """单帧清晰度实测：灰度拉普拉斯方差（CineLogic 同口径）+ 平均亮度 + 有效像素数。
+
+    只对真实渲染帧测量，不另写近似渲染路径；roi=(x1,y1,x2,y2) 时只测口周区域，
+    避免背景/头发纹理掩盖唇部清晰度变化。
+    """
+    if frame_bgr is None or getattr(frame_bgr, "size", 0) == 0:
+        raise ValueError("清晰度测量收到空帧")
+    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
+    if roi is not None:
+        x1, y1, x2, y2 = (int(v) for v in roi)
+        h, w = gray.shape[:2]
+        x1, y1 = max(0, min(x1, w - 1)), max(0, min(y1, h - 1))
+        x2, y2 = max(x1 + 1, min(x2, w)), max(y1 + 1, min(y2, h))
+        gray = gray[y1:y2, x1:x2]
+    lap = cv2.Laplacian(gray, cv2.CV_64F)
+    return {"laplacian_var": round(float(lap.var()), 2),
+            "luma": round(float(gray.mean()), 2),
+            "pixels": int(gray.size)}
+
+
+def sample_indices(total: int, count: int) -> list:
+    """确定性均匀采样索引（首尾必含，count=1 只取首帧），无随机性。"""
+    if total <= 0 or count <= 0:
+        return []
+    n = min(max(1, int(count)), total)
+    if n == 1:
+        return [0]
+    return sorted({int(math.floor(i * (total - 1) / (n - 1) + 0.5)) for i in range(n)})
+
+
+def decide_enhance(scores, options: dict = None, *, base_strength: float = 1.0,
+                   backend: str = "auto", face_px: float = None) -> dict:
+    """按多样本清晰度中位数做一次全片门控决策（输出可证伪 numerical 回执）。
+
+    - scores：float 列表或 frame_sharpness 返回的字典列表（取 laplacian_var）。
+    - backend="gfpgan" 表示用户强制启用：只记观测与建议强度，不擅自关闭后端。
+    - backend="none" 或门控判 skip：enabled=False，调用方直接跳过 GFPGAN 加载与推理。
+    """
+    gate = resolve_adaptive_options(options)
+    vals = [float(s["laplacian_var"]) if isinstance(s, dict) else float(s) for s in (scores or [])]
+    if not vals:
+        raise ValueError("门控决策至少需要 1 个清晰度样本")
+    median = round(statistics.median(vals), 2)  # 中位数抗单帧抖动，杜绝「糊一下清一下」
+    base = max(0.0, min(1.0, float(base_strength)))
+    band, reason, strength = "full", "source_blurry", base
+    if face_px is not None and face_px < gate["min_face_px"]:
+        band, reason, strength = "skip", "face_too_small", 0.0
+    elif median >= gate["high"]:
+        band, reason, strength = "skip", "already_sharp", 0.0
+    elif median > gate["low"]:
+        # 中档线性插值：越清晰增强越轻，但保底 min_strength 避免增强失效
+        t = (median - gate["low"]) / (gate["high"] - gate["low"])
+        band, reason = "partial", "moderate"
+        strength = round(base - (base - gate["min_strength"]) * t, 3)
+    suggested = strength
+    enabled = gate["enabled"] and backend != "none" and band != "skip"
+    forced = backend == "gfpgan"  # 强制后端语义优先：不关闭、不改用户指定强度
+    if forced:
+        enabled = True
+        strength = base
+    elif backend == "none":
+        enabled = False
+        strength = 0.0  # 后端关闭时强度归零，避免回执出现「关闭但仍 1.0」的矛盾
+    res = {"schema": ADAPTIVE_SCHEMA, "enabled": enabled, "band": band, "reason": reason,
+           "scores": vals, "median": median, "low": gate["low"], "high": gate["high"],
+           "face_px": round(float(face_px), 1) if face_px is not None else None,
+           "strength": strength, "suggested_strength": suggested, "forced": forced,
+           "samples": len(vals)}
+    log.info("自适应增强门控决策：%s / 中位数=%.2f [%.0f,%.0f] / 建议强度=%.3f / 启用=%s",
+             reason, median, gate["low"], gate["high"], suggested, enabled)
+    return res
 
 
 def enhance_frame(frame_bgr: np.ndarray, session, mode: str = "detail",

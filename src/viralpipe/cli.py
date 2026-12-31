@@ -606,6 +606,9 @@ def _cmd_lipsync(args: argparse.Namespace) -> int:
             "full_head": not args.no_full_head,
             "enhance": args.enhance, "enhance_mode": args.enhance_mode,
             "enhance_strength": args.enhance_strength, "enhance_model": args.enhance_model,
+            "adaptive": args.adaptive, "adaptive_low": args.adaptive_low,
+            "adaptive_high": args.adaptive_high, "adaptive_min_strength": args.adaptive_min_strength,
+            "adaptive_min_face_px": args.adaptive_min_face_px, "adaptive_samples": args.adaptive_samples,
             "recurrent": args.recurrent, "temporal_smooth": args.temporal_smooth,
             "mel_interp": not args.no_mel_interp}
     try:
@@ -936,6 +939,18 @@ def main(argv: list[str] | None = None) -> int:
                       help="增强强度 0~1（默认 0.65）")
     p_ls.add_argument("--enhance-model", dest="enhance_model", default=None,
                       help="GFPGAN 权重路径（缺省在模型目录按候选顺序查找）")
+    p_ls.add_argument("--adaptive", dest="adaptive", action="store_true",
+                      help="启用阶段27自适应增强门控：按真实渲染帧清晰度/脸框分辨率决定是否启用 GFPGAN 与强度")
+    p_ls.add_argument("--adaptive-low", dest="adaptive_low", type=float, default=None,
+                      help="自适应门控低阈值（拉普拉斯方差，默认 120）")
+    p_ls.add_argument("--adaptive-high", dest="adaptive_high", type=float, default=None,
+                      help="自适应门控高阈值（默认 900，超过则跳过 GFPGAN 省算力）")
+    p_ls.add_argument("--adaptive-min-strength", dest="adaptive_min_strength", type=float, default=None,
+                      help="自适应中档保底强度 0~1（默认 0.55）")
+    p_ls.add_argument("--adaptive-min-face-px", dest="adaptive_min_face_px", type=float, default=None,
+                      help="自适应脸框短边下限像素（默认 80）")
+    p_ls.add_argument("--adaptive-samples", dest="adaptive_samples", type=int, default=None,
+                      help="自适应均匀采样帧数 1~15（默认 5，中位数防抖）")
     p_ls.add_argument("--recurrent", dest="recurrent", action="store_true",
                       help="启用实验性递推参考帧（默认关闭：长片实测会偏离参考照并提前 5 帧）")
     p_ls.add_argument("--temporal-smooth", dest="temporal_smooth", type=float, default=None,

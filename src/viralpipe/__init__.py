@@ -22,7 +22,8 @@
 # 版本升级 0.17.0 → 0.18.0：GFPGAN 1.4 ONNX 面部细节增强后端——保口型的高频细节叠加（enhance 模块）
 # 版本升级 0.18.0 → 0.19.0：最终成片音轨实测门禁——拦截无声/静音成片流出（audio_check 模块）
 # 版本升级 0.19.0 → 0.20.0：真口型时序自然度与音字同步——递推参考/零相位平滑/mel插值/字幕实测发声对齐
-__version__ = "0.20.0"
+# 版本升级 0.20.0 → 0.21.0：增强自适应门控——真实渲染帧清晰度/脸框分辨率中位数决策，跳过冗余 GFPGAN
+__version__ = "0.21.0"
 
 # 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
 from . import article, audio_check, avatar, draw, enhance, ledger, lipsync, manifest, mastering, mixing, narration, qc, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
@@ -75,8 +76,10 @@ from .lipsync import (  # noqa: F401
 
 # 面部细节增强（阶段24）：GFPGAN 1.4 ONNX 高频细节叠加，提升唇部细节同时保住口型
 from .enhance import (  # noqa: F401
-    ENHANCE_DEFAULTS, ENHANCE_SCHEMA, check_env as enhance_check_env,
-    enhance_frame, merge_blend, merge_detail, resolve_enhance_options, run_gfpgan,
+    ADAPTIVE_DEFAULTS, ADAPTIVE_SCHEMA, ENHANCE_DEFAULTS, ENHANCE_SCHEMA,
+    check_env as enhance_check_env, decide_enhance, enhance_frame, frame_sharpness,
+    merge_blend, merge_detail, resolve_adaptive_options, resolve_enhance_options,
+    run_gfpgan, sample_indices,
 )
 
 # 最终成片音轨门禁（阶段25）：实测音轨存在/非静音/音画同步，拦截无声成片

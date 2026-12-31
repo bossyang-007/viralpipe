@@ -50,6 +50,13 @@ LIPSYNC_DEFAULTS = {
     "enhance_mode": "blend",   # blend=口周椭圆内融入 GFPGAN（默认）/ detail=只叠高频细节
     "enhance_strength": 1.0,   # 增强强度 0~1（blend 1.0=椭圆羽化边内全用增强结果）
     "enhance_model": None,     # 可选 GFPGAN 权重路径（缺省按候选顺序在模型目录找）
+    # 阶段 27：增强自适应门控（默认关保持历史行为；--adaptive 开启按真实渲染帧清晰度决策）
+    "adaptive": False,             # 是否启用清晰度/脸框分辨率门控
+    "adaptive_low": 120.0,         # 拉普拉斯方差低阈值（<=全力增强）
+    "adaptive_high": 900.0,        # 高阈值（>=跳过 GFPGAN 省 5.4s/帧）
+    "adaptive_min_strength": 0.55, # 中档保底强度
+    "adaptive_min_face_px": 80.0,  # 脸框短边下限（像素）
+    "adaptive_samples": 5,         # 均匀采样帧数（中位数防抖）
     "recurrent": False,        # 递推参考默认关：长片实测会让模型偏离参考照并提前 5 帧（仅留实验开关）
     "temporal_smooth": 0.45,   # 零相位双向时域平滑强度 0~1（0=关，无额外延迟；长片平衡最优）
     "mel_interp": True,        # mel 浮点插值取窗，消除 int(i*80/fps) 的 3/3/4 帧阶梯跳变
@@ -143,12 +150,30 @@ def resolve_lipsync_options(overrides: dict = None) -> dict:
             opts[key] = num
         elif key == "enhance_model":
             opts[key] = None if value in (None, "") else str(value)
+        elif key == "adaptive":
+            if not isinstance(value, bool):
+                raise ValueError(f"adaptive 须为布尔值，实得 {value!r}")
+            opts[key] = value
+        elif key == "adaptive_samples":
+            num = int(value)
+            if not (1 <= num <= 15):
+                raise ValueError(f"adaptive_samples 须在 [1,15]，实得 {value!r}")
+            opts[key] = num
+        elif key.startswith("adaptive_"):
+            num = float(value)
+            lo, hi = (0.0, 10000.0) if key in ("adaptive_low", "adaptive_high") else (
+                (0.0, 1.0) if key == "adaptive_min_strength" else (20.0, 1000.0))
+            if not (lo <= num <= hi):
+                raise ValueError(f"口型参数 {key}={value!r} 超出合法区间 [{lo}, {hi}]")
+            opts[key] = num
         else:
             lo, hi = (0.10, 0.40) if key == "size_ratio" else (0.005, 0.15)
             num = float(value)
             if not (lo <= num <= hi):
                 raise ValueError(f"口型参数 {key}={value!r} 超出合法区间 [{lo}, {hi}]")
             opts[key] = num
+    if opts["adaptive_high"] <= opts["adaptive_low"]:
+        raise ValueError(f"adaptive_high 须大于 adaptive_low，实得 {opts['adaptive_low']}/{opts['adaptive_high']}")
     return opts
 
 
@@ -487,6 +512,30 @@ def _sharpen(img, amount: float = 0.35, sigma: float = 1.2):
     return cv2.addWeighted(img, 1.0 + amount, blur, -amount, 0)
 
 
+def _compose_frame(pred, face, alpha, o, base_canvas, face_out, paste_x, paste_y, out_w, out_h):
+    """把 Wav2Lip 96×96 预测还原并贴回整头画布，得到实际写入的 BGR 帧。
+
+    阶段 27：自适应门控评分与主循环共用这一条渲染路径，确保「量的是真正要增强的帧」，
+    不另写近似公式（避免校验与渲染走不同代码路径导致门控失真）。
+    """
+    pred = cv2.resize(pred, (face.shape[1], face.shape[0]), interpolation=cv2.INTER_CUBIC)
+    # 画质修复：先 Lab 色度匹配抑制紫黑，再轻度锐化提升口唇边缘清晰度
+    if o["color_match"]:
+        pred = _match_color(face, pred, alpha)
+    if o["sharpness"] > 0:
+        pred = _sharpen(pred, o["sharpness"])
+    # 羽化混合：只替换口周区域，保真眼睛眼镜与脸颊下颌轮廓
+    frame = (face.astype(np.float32) * (1.0 - alpha) + pred.astype(np.float32) * alpha).astype(np.uint8)
+    if base_canvas is not None:
+        # 整头保留：原头像底图 + 贴回重绘后的脸部（脸框边缘 alpha=0，等于原像素，无缝）
+        canvas = base_canvas.copy()
+        rf = cv2.resize(frame, face_out, interpolation=cv2.INTER_AREA)
+        ey, ex = min(out_h, paste_y + rf.shape[0]), min(out_w, paste_x + rf.shape[1])
+        canvas[paste_y:ey, paste_x:ex] = rf[:ey - paste_y, :ex - paste_x]
+        return canvas
+    return frame
+
+
 def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None, model_path=None) -> dict:
     """照片 + 老杨音频 → 真口型说话人视频（整脸，音频原样合入）。
 
@@ -545,33 +594,7 @@ def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None,
         out_w, out_h = face.shape[1], face.shape[0]
         head_box = (x1, y1, x2, y2)
 
-    # 面部细节增强（阶段 24）：GFPGAN 1.4 ONNX 后处理；权重缺失时 auto 降级 none、gfpgan 强制报错
-    from viralpipe import enhance as _enh  # 延迟导入，未启用增强时不增加内存占用
-    enh_session = None
-    enh_mask = None
-    enh_info = {"backend": "none", "mode": o["enhance_mode"], "strength": o["enhance_strength"],
-                "model": None, "sec_per_frame": 0.0}
-    if o["enhance"] != "none":
-        enh_model_path = _enh.resolve_model_path(o["enhance_model"])
-        if enh_model_path.exists():
-            enh_session = _enh.load_session(o["enhance_model"])
-            enh_info.update(backend="gfpgan", model=enh_model_path.name)
-            # 口周椭圆作用域按脸部贴回区域换算到输出坐标（整头模式下脸在画布中不是居中满幅）
-            if base_canvas is not None:
-                mcx = (paste_x + face_out[0] * 0.51) / out_w
-                mcy = (paste_y + face_out[1] * 0.706) / out_h
-                mrx = face_out[0] * 0.38 / out_w
-                mry = face_out[1] * 0.26 / out_h
-                enh_mask = _enh.mouth_mask((out_h, out_w), mcx, mcy, mrx, mry, 0.25)
-            else:
-                enh_mask = _enh.mouth_mask((out_h, out_w))
-            log.info("面部细节增强已启用：GFPGAN %s / 模式=%s / 强度=%.2f",
-                     enh_model_path.name, o["enhance_mode"], o["enhance_strength"])
-        elif o["enhance"] == "gfpgan":
-            raise ValueError(f"GFPGAN 权重不存在：{enh_model_path}（可设 enhance=none 关闭或 VP_ENHANCE_MODEL 指定）")
-        else:
-            log.warning("未找到 GFPGAN 权重（%s），auto 模式降级为不增强", enh_model_path)
-
+    # 面部细节增强延后在 preds 生成后决策（阶段 27）：先拿到真实渲染帧，再做清晰度门控
     wav = load_wav(audio_p, HP["sample_rate"])
     mel = melspectrogram(wav)
     fps = o["fps"]
@@ -614,6 +637,52 @@ def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None,
         preds = [np.concatenate((preds[i][:half], np.clip(sm[i], 0, 255).astype(np.uint8)), axis=0)
                  for i in range(len(preds))]
         log.info("零相位时域平滑完成：%d 帧 / 强度 %.2f", len(preds), o["temporal_smooth"])
+    # 面部细节增强（阶段 24 + 阶段 27 自适应门控）：在真实渲染帧上决策，再决定是否加载 GFPGAN
+    from viralpipe import enhance as _enh  # 延迟导入，未启用增强时不增加内存占用
+    enh_session = None
+    enh_mask = None
+    enh_info = {"backend": "none", "mode": o["enhance_mode"], "strength": o["enhance_strength"],
+                "model": None, "sec_per_frame": 0.0, "adaptive": None}
+    if o["enhance"] != "none":
+        enh_model_path = _enh.resolve_model_path(o["enhance_model"])
+        # 口周 ROI / 椭圆作用域按脸部贴回区域换算到输出坐标（整头模式脸不居中满幅）
+        if base_canvas is not None:
+            mcx = (paste_x + face_out[0] * 0.51) / out_w
+            mcy = (paste_y + face_out[1] * 0.706) / out_h
+            mrx = face_out[0] * 0.38 / out_w
+            mry = face_out[1] * 0.26 / out_h
+        else:
+            mcx, mcy, mrx, mry = 0.50, 0.69, 0.36, 0.26
+        mouth_roi = (int((mcx - mrx) * out_w), int((mcy - mry) * out_h),
+                     int((mcx + mrx) * out_w), int((mcy + mry) * out_h))
+        if o["adaptive"]:
+            gate = {k[len("adaptive_"):]: o[k] for k in o if k.startswith("adaptive_")}
+            idxs = _enh.sample_indices(len(preds), o["adaptive_samples"])
+            # 走同一条 _compose_frame 渲染路径取样评分，确保门控量的是真正要增强的帧
+            sample_scores = [_enh.frame_sharpness(
+                _compose_frame(preds[i], face, alpha, o, base_canvas, face_out,
+                               paste_x, paste_y, out_w, out_h), roi=mouth_roi) for i in idxs]
+            decision = _enh.decide_enhance(sample_scores, gate, base_strength=o["enhance_strength"],
+                                           backend=o["enhance"], face_px=min(face.shape[:2]))
+            decision["sampled_frames"] = len(idxs)
+            decision["roi"] = list(mouth_roi)
+            enh_info["adaptive"] = decision
+            enh_info["strength"] = decision["strength"]
+            log.info("自适应增强门控：采样 %d 帧 / 启用=%s / 理由=%s / 强度=%.3f",
+                     len(idxs), decision["enabled"], decision["reason"], decision["strength"])
+        else:
+            decision = {"enabled": True, "reason": "adaptive_disabled", "forced": o["enhance"] == "gfpgan"}
+        if decision["enabled"]:
+            if enh_model_path.exists():
+                enh_session = _enh.load_session(o["enhance_model"])
+                enh_info.update(backend="gfpgan", model=enh_model_path.name)
+                enh_mask = _enh.mouth_mask((out_h, out_w), mcx, mcy, mrx, mry, 0.25)
+                log.info("面部细节增强已启用：GFPGAN %s / 模式=%s / 强度=%.2f",
+                         enh_model_path.name, o["enhance_mode"], enh_info["strength"])
+            elif o["enhance"] == "gfpgan":
+                raise ValueError(f"GFPGAN 权重不存在：{enh_model_path}（可设 enhance=none 关闭或 VP_ENHANCE_MODEL 指定）")
+            else:
+                log.warning("未找到 GFPGAN 权重（%s），auto 模式降级为不增强", enh_model_path)
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
     writer = cv2.VideoWriter(str(silent), fourcc, fps, (out_w, out_h))
     if not writer.isOpened():
@@ -621,29 +690,15 @@ def synth_talking_head(photo, audio, dst, options: dict = None, *, session=None,
     try:
         enh_secs = 0.0  # 仅统计增强耗时，写进回执便于评估 CPU 成本
         for idx, pred in enumerate(preds):
-            pred = cv2.resize(pred, (face.shape[1], face.shape[0]), interpolation=cv2.INTER_CUBIC)
-            # 画质修复：先 Lab 色度匹配抑制紫黑，再轻度锐化提升口唇边缘清晰度
-            if o["color_match"]:
-                pred = _match_color(face, pred, alpha)
-            if o["sharpness"] > 0:
-                pred = _sharpen(pred, o["sharpness"])
-            # 羽化混合：只替换口周区域，保真眼睛眼镜与脸颊下颌轮廓
-            frame = (face.astype(np.float32) * (1.0 - alpha) + pred.astype(np.float32) * alpha).astype(np.uint8)
-            if base_canvas is not None:
-                # 整头保留：原头像底图 + 贴回重绘后的脸部（脸框边缘 alpha=0，等于原像素，无缝）
-                canvas = base_canvas.copy()
-                rf = cv2.resize(frame, face_out, interpolation=cv2.INTER_AREA)
-                ey, ex = min(out_h, paste_y + rf.shape[0]), min(out_w, paste_x + rf.shape[1])
-                canvas[paste_y:ey, paste_x:ex] = rf[:ey - paste_y, :ex - paste_x]
-                final = canvas
-            else:
-                final = frame  # cv2.VideoWriter 接收 BGR
+            # 与自适应门控评分共用同一条渲染路径，确保决策与实际帧完全一致
+            final = _compose_frame(pred, face, alpha, o, base_canvas, face_out,
+                                   paste_x, paste_y, out_w, out_h)
             if enh_session is not None:
                 # GFPGAN 增强每帧输出：detail 只叠高频细节不动唇形（默认），blend 口周融脸
                 import time  # 仅用于统计增强耗时
                 t_enh = time.perf_counter()
                 final = _enh.enhance_frame(final, enh_session, mode=o["enhance_mode"],
-                                           strength=o["enhance_strength"], mask=enh_mask)
+                                           strength=enh_info["strength"], mask=enh_mask)
                 enh_secs += time.perf_counter() - t_enh
             writer.write(final)
         if enh_session is not None:
@@ -785,6 +840,7 @@ def overlay_lipsync(video, photo, dst=None, options: dict = None, *,
 def format_report(report: dict) -> str:
     """把真口型回执渲染成人类可读纯文本。"""
     o = report.get("options", {})
+    ad = (report.get("enhance") or {}).get("adaptive")  # 阶段 27 自适应门控决策（可选）
     return "\n".join([
         "viralpipe 照片真口型角落出镜回执",
         f"schema: {report.get('schema', LIPSYNC_SCHEMA)}",
@@ -796,6 +852,7 @@ def format_report(report: dict) -> str:
         f"  头像卡片: {report.get('card', {}).get('size')}px @ ({report.get('card', {}).get('x')},{report.get('card', {}).get('y')}) / 主视频 {report.get('card', {}).get('main')}",
         f"  画质: 羽化={o.get('blend_mode')} / Lab色度匹配={o.get('color_match')} / 锐化={o.get('sharpness')} / 紧致框={o.get('tight_box')} / 整头保留={o.get('full_head')}",
         f"  面部增强: {report.get('enhance', {}).get('backend')} / 模式={report.get('enhance', {}).get('mode')} / 强度={report.get('enhance', {}).get('strength')} / 权重={report.get('enhance', {}).get('model')} / 单帧={report.get('enhance', {}).get('sec_per_frame')}s",
+        *([f"  自适应门控: 理由={ad.get('reason')} / 清晰度中位数={ad.get('median')} / 启用={ad.get('enabled')} / 采样={ad.get('samples')}帧"] if ad else []),
         f"  人脸框: {report.get('face_box')} / 整头框: {report.get('head_box')} / 口型帧数: {report.get('frames')}",
         f"  时序稳定: 递推参考={o.get('recurrent')} / 零相位平滑={o.get('temporal_smooth')} / mel插值={o.get('mel_interp')}",
         f"  唇音实测: 相关性={report.get('mouth_sync', {}).get('corr')} / 延迟={report.get('mouth_sync', {}).get('lag_frames')}帧 / 抖动={report.get('mouth_sync', {}).get('motion')}",
