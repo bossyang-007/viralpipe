@@ -50,11 +50,17 @@ def _cmd_draw(args: argparse.Namespace) -> int:
             log.error("尺寸格式错误（应为 16:9/9:16/3:4 或 宽x高）: %s", args.size)
             return 2
     # 尺寸/主题非法都归 ValueError，统一转退出码 2，避免栈回溯吓到命令行用户
+    boxes = [] if getattr(args, "boxes_out", None) else None  # 受控绘制 API 文字框收集器
     try:
-        out = draw_steps(steps, args.out, size=size_arg, theme=args.theme)
+        out = draw_steps(steps, args.out, size=size_arg, theme=args.theme, boxes=boxes)
     except ValueError as e:
         log.error("出图参数错误: %s", e)
         return 2
+    if getattr(args, "boxes_out", None):
+        bp = Path(args.boxes_out)
+        bp.parent.mkdir(parents=True, exist_ok=True)
+        bp.write_text(json.dumps(boxes, ensure_ascii=False, indent=2), encoding="utf-8")
+        log.info("文字框已落盘：%s（%d 个）", bp, len(boxes))
     log.info("OK %s", out)
     return 0
 
@@ -644,6 +650,47 @@ def _cmd_audio_check(args: argparse.Namespace) -> int:
     return 0 if rec["ok"] else 1
 
 
+def _load_json_arg(value, label: str):
+    """读取路径或解析 JSON 字符串/字典；异常统一归 ValueError。"""
+    if value is None:
+        return None
+    if isinstance(value, (dict, list)):
+        return value
+    p = Path(value)
+    if p.exists():
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise ValueError(f"{label} 读取/解析失败：{p} ({e})") from e
+    try:
+        return json.loads(str(value))
+    except ValueError as e:
+        raise ValueError(f"{label} 既不是存在的文件也不是合法 JSON：{value}") from e
+
+
+def _cmd_readcheck(args: argparse.Namespace) -> int:
+    """readcheck：帧级画面与文字框碰撞门禁，退出码 0=PASS / 1=FAIL / 2=参数错误。"""
+    from viralpipe.readcheck import dump_report, format_report, run_readcheck
+
+    try:
+        boxes = _load_json_arg(args.boxes, "文字框")
+        intentional = _load_json_arg(args.intentional, "意图豁免台账")
+        rec = run_readcheck(
+            video=args.video, boxes=boxes, size=args.size,
+            intentional=intentional, strict=args.strict,
+            crop_subtitle_band=args.crop_subtitle_band,
+        )
+    except (ValueError, OSError, RuntimeError) as e:
+        log.error("帧级 readcheck 执行失败: %s", e)
+        return 2
+    if args.out:
+        dump_report(rec, args.out, as_json=args.out.lower().endswith(".json"))
+    if args.report:
+        dump_report(rec, args.report)
+    log.info("\n%s", format_report(rec))
+    return 0 if rec["all_ok"] else 1
+
+
 def _cmd_gate(args: argparse.Namespace) -> int:
     """gate：统一确定性指标门 + 结构化根因分类回执，退出码 0=PASS / 1=FAIL / 2=参数错误。"""
     from viralpipe.gates import dump_report, format_report, run_gate
@@ -665,6 +712,10 @@ def _cmd_gate(args: argparse.Namespace) -> int:
             video=args.video, config=args.config, spec=args.spec,
             narration=args.text, audio=args.audio,
             strict=args.strict, stages=stages or None,
+            readcheck=args.readcheck,
+            boxes=_load_json_arg(args.boxes, "文字框"),
+            size=args.size,
+            intentional=_load_json_arg(args.intentional, "意图豁免台账"),
         )
     except (ValueError, OSError, RuntimeError) as e:
         log.error("指标门执行失败: %s", e)
@@ -696,6 +747,8 @@ def main(argv: list[str] | None = None) -> int:
                         help='尺寸预设 16:9/9:16/3:4 或 宽x高（如 720x1280），默认 16:9')
     p_draw.add_argument("--theme", default="classic",
                         help='配色主题 classic/tech/fresh/warm/ink，默认 classic')
+    p_draw.add_argument("--boxes-out", default=None,
+                        help="可选：把受控绘制的文字框坐标落盘为 JSON 供 readcheck 检查")
     p_draw.set_defaults(func=_cmd_draw)
 
     # verify：HTML 结构校验
@@ -1007,6 +1060,19 @@ def main(argv: list[str] | None = None) -> int:
     p_ac.add_argument("--report", default=None, help="输出可读文本回执")
     p_ac.set_defaults(func=_cmd_audio_check)
 
+    # readcheck：帧级画面与文字碰撞门禁（阶段 29）
+    p_rc = sub.add_parser("readcheck", help="帧级 readcheck：文字框碰撞/边缘 + 空白/冻结/闪烁/重复帧")
+    p_rc.add_argument("--video", default=None, help="成片 mp4（跑帧级异常检测）")
+    p_rc.add_argument("--boxes", default=None, help="draw 收集的文字框 JSON 文件或内联 JSON")
+    p_rc.add_argument("--size", default="16:9", help="文字框所属画幅 16:9/9:16/3:4 或 宽x高")
+    p_rc.add_argument("--intentional", default=None, help="意图豁免台账 JSON（每项须带 kind 与 reason）")
+    p_rc.add_argument("--crop-subtitle-band", dest="crop_subtitle_band", type=float, default=None,
+                      help="冻结检测前裁掉底部字幕带比例（如 0.2），None 用阈值集设定")
+    p_rc.add_argument("--strict", action="store_true", help="警告也算不通过")
+    p_rc.add_argument("--out", default=None, help="输出回执（.json 或 .txt）")
+    p_rc.add_argument("--report", default=None, help="输出可读文本回执")
+    p_rc.set_defaults(func=_cmd_readcheck)
+
     # gate：统一交付指标门（汇总各模块实测报告 + 结构化根因分类回执）
     p_gate = sub.add_parser("gate", help="确定性指标门：统一汇总质检并给结构化根因与机械补救")
     p_gate.add_argument("--video", default=None, help="最终成片 mp4（强制实测音轨门禁）")
@@ -1016,6 +1082,11 @@ def main(argv: list[str] | None = None) -> int:
     p_gate.add_argument("--audio", nargs="+", default=None, help="配音段音频路径（可多个）")
     p_gate.add_argument("--stage-report", action="append", default=None,
                         help="注入外部模块回执 NAME=PATH（可重复，如 subtitle=sub.json）")
+    p_gate.add_argument("--readcheck", action="store_true",
+                        help="对 --video 额外跑帧级 readcheck 门禁（空白/冻结/闪烁/重复帧）")
+    p_gate.add_argument("--boxes", default=None, help="文字框 JSON 文件或内联 JSON（配合 readcheck）")
+    p_gate.add_argument("--size", default="16:9", help="文字框所属画幅预设")
+    p_gate.add_argument("--intentional", default=None, help="意图豁免台账 JSON 文件或内联 JSON")
     p_gate.add_argument("--strict", action="store_true", help="警告也算不通过")
     p_gate.add_argument("--out", default=None, help="输出回执（.json 或 .txt）")
     p_gate.add_argument("--report", default=None, help="输出可读文本回执")

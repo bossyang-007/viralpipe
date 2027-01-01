@@ -169,8 +169,22 @@ def _trunc(text: str, font, max_w: int) -> str:
     return text + "…"
 
 
+def _record_box(boxes, draw, name: str, xy: tuple, text: str, font) -> None:
+    """受控绘制 API 的文字框登记（阶段 29）：用真实 textbbox 记录每个文字框。
+
+    借鉴 explainer-video「文字必须走受控 API 才会被投影纳入 readcheck」的设计：
+    所有 d.text 绘制点调用本函数，readcheck 再据此做双画幅边缘/碰撞几何判定，
+    避免「验证与绘制两套代码」失真；boxes=None 时零开销、历史行为完全不变。
+    """
+    if boxes is None or not text:
+        return  # 未开启收集或空文本直接返回
+    x0, y0, x1, y1 = draw.textbbox(xy, text, font=font)  # 与实际绘制同一字体同一锚点
+    boxes.append({"name": name, "x0": x0, "y0": y0, "x1": x1, "y1": y1})
+
+
 def draw_cover(title: str, subtitle: str, steps: list[str], out: Path | str,
-               bg=None, fg=None, accent=None, size="16:9", theme="classic") -> Path:
+               bg=None, fg=None, accent=None, size="16:9", theme="classic",
+               boxes=None) -> Path:
     """封面流程总览图：大标题 + 副标题 + 步骤总览（多尺寸 + 多配色版式自适应）。
 
     横版（16:9）：步骤横条一行排布，公众号正文友好；
@@ -183,6 +197,7 @@ def draw_cover(title: str, subtitle: str, steps: list[str], out: Path | str,
     :param bg/fg/accent: 显式配色覆盖（None 时取 theme 调色板；给值则优先，兼容旧调用）
     :param size: 尺寸预设 "16:9"/"9:16"/"3:4" 或 (宽, 高) 自定义元组
     :param theme: 配色主题名（THEME_PRESETS 键），默认 classic 与历史产物一致
+    :param boxes: 可选 list，传入则登记每个真实文字框供 readcheck 做边缘/碰撞检查
     :return: 输出路径
     """
     w, h = _resolve_size(size)
@@ -206,9 +221,11 @@ def draw_cover(title: str, subtitle: str, steps: list[str], out: Path | str,
         f_step = load_fonts(int(30 * scale), bold=True)
         # 主标题：居中 + 自动截断
         t = _trunc(title, f_title, w - 120)
+        _record_box(boxes, d, "cover_title", (w / 2 - f_title.getlength(t) / 2, 90 * yk), t, f_title)
         d.text((w / 2 - f_title.getlength(t) / 2, 90 * yk), t, font=f_title, fill=fg)
         # 副标题：居中 + 自动截断
         s = _trunc(subtitle, f_sub, w - 160)
+        _record_box(boxes, d, "cover_subtitle", (w / 2 - f_sub.getlength(s) / 2, 200 * yk), s, f_sub)
         d.text((w / 2 - f_sub.getlength(s) / 2, 200 * yk), s, font=f_sub, fill=fg)
         # 步骤横条：N 条等宽排布，编号圆圈 + 短语 + 箭头衔接
         n = min(len(steps), 6)
@@ -224,6 +241,9 @@ def draw_cover(title: str, subtitle: str, steps: list[str], out: Path | str,
                 cy = box_top + 40 * yk
                 d.ellipse((x + pad, cy, x + pad + 56, cy + 56), fill=accent)
                 f_num = load_fonts(32, bold=True)
+                _record_box(boxes, d, f"cover_num[{i}]",
+                            (x + pad + 28 - f_num.getlength(str(i + 1)) / 2, cy + 10),
+                            str(i + 1), f_num)
                 d.text((x + pad + 28 - f_num.getlength(str(i + 1)) / 2, cy + 10),
                        str(i + 1), font=f_num, fill=card_num_fg)
                 # 步骤短语：编号圆下方折行（卡片上文字色随主题）
@@ -231,11 +251,14 @@ def draw_cover(title: str, subtitle: str, steps: list[str], out: Path | str,
                 lines = _wrap(steps[i], f_txt, box_w - pad * 2)
                 y = cy + 76
                 for ln in lines[:3]:  # 最多 3 行，防溢出
+                    _record_box(boxes, d, f"cover_steps[{i}]", (x + pad, y), ln, f_txt)
                     d.text((x + pad, y), ln, font=f_txt, fill=card_text_fg)
                     y += 36
                 # 箭头衔接（最后一条不加）
                 if i < n - 1:
                     ax = x + box_w + gap / 2
+                    _record_box(boxes, d, f"cover_arrow[{i}]",
+                                (ax - 12, (box_top + box_bot) / 2 - 20), "→", f_step)
                     d.text((ax - 12, (box_top + box_bot) / 2 - 20), "→", font=f_step, fill=fg)
                 x += box_w + gap
     else:
@@ -247,11 +270,13 @@ def draw_cover(title: str, subtitle: str, steps: list[str], out: Path | str,
         # 主标题折行（最多 3 行）后逐行居中绘制
         title_lines = _wrap(title, f_title, w - 100)[:3]
         ty = int(h * 0.10)
-        for ln in title_lines:
+        for idx, ln in enumerate(title_lines):
+            _record_box(boxes, d, f"cover_title[{idx}]", (w / 2 - f_title.getlength(ln) / 2, ty), ln, f_title)
             d.text((w / 2 - f_title.getlength(ln) / 2, ty), ln, font=f_title, fill=fg)
             ty += 72 if big else 58  # 行高跟随字号档位
         # 副标题居中（单行截断）
         s = _trunc(subtitle, f_sub, w - 120)
+        _record_box(boxes, d, "cover_subtitle", (w / 2 - f_sub.getlength(s) / 2, ty + 16), s, f_sub)
         d.text((w / 2 - f_sub.getlength(s) / 2, ty + 16), s, font=f_sub, fill=fg)
         # 步骤纵向卡片：先按标准高度算总需求，放不下先压缩卡高，仍不够再截断条数
         n = len(steps)
@@ -283,6 +308,9 @@ def draw_cover(title: str, subtitle: str, steps: list[str], out: Path | str,
                 cy = y + (card_h - dia) / 2
                 d.ellipse((x0 + pad, cy, x0 + pad + dia, cy + dia), fill=accent)
                 f_num = load_fonts(28 if big else 24, bold=True)
+                _record_box(boxes, d, f"cover_num[{i}]",
+                            (x0 + pad + dia / 2 - f_num.getlength(str(i + 1)) / 2, cy + dia / 3),
+                            str(i + 1), f_num)
                 d.text((x0 + pad + dia / 2 - f_num.getlength(str(i + 1)) / 2, cy + dia / 3),
                        str(i + 1), font=f_num, fill=card_num_fg)
                 # 步骤短语：编号圆右侧折行（最多 2 行），整块垂直居中
@@ -291,6 +319,7 @@ def draw_cover(title: str, subtitle: str, steps: list[str], out: Path | str,
                 lines = _wrap(steps[i], f_txt, x0 + card_w - pad - tw_x)[:2]
                 ly = y + (card_h - len(lines) * 34) / 2
                 for ln in lines:
+                    _record_box(boxes, d, f"cover_steps[{i}]", (tw_x, ly), ln, f_txt)
                     d.text((tw_x, ly), ln, font=f_txt, fill=card_text_fg)
                     ly += 34
                 y += card_h + card_gap
@@ -302,7 +331,7 @@ def draw_cover(title: str, subtitle: str, steps: list[str], out: Path | str,
 
 
 def draw_steps(steps: list[tuple[str, str]], out: Path | str,
-               accent=None, size="16:9", theme="classic") -> Path:
+               accent=None, size="16:9", theme="classic", boxes=None) -> Path:
     """步骤分解图：纵向编号圆圈 + 箭头 + 操作说明（多尺寸 + 多配色版式自适应）。
 
     横版：说明单行截断（沿用历史行为，固定行高 150）；
@@ -315,6 +344,7 @@ def draw_steps(steps: list[tuple[str, str]], out: Path | str,
     :param accent: 强调色覆盖（None 时取 theme 调色板，兼容旧调用）
     :param size: 尺寸预设 "16:9"/"9:16"/"3:4" 或 (宽, 高) 自定义元组
     :param theme: 配色主题名（THEME_PRESETS 键），默认 classic 与历史产物一致
+    :param boxes: 可选 list，传入则登记每个真实文字框供 readcheck 做边缘/碰撞检查
     :return: 输出路径
     """
     w, h = _resolve_size(size)
@@ -357,18 +387,25 @@ def draw_steps(steps: list[tuple[str, str]], out: Path | str,
         # 编号圆圈（连续编号由调用顺序保证，填充色随主题）
         d.ellipse((cx, y, cx + dia, y + dia), fill=accent)
         f_num = load_fonts(38 if big else 30, bold=True)
+        _record_box(boxes, d, f"steps_num[{i}]",
+                    (cx + dia / 2 - f_num.getlength(str(i + 1)) / 2, y + 12),
+                    str(i + 1), f_num)
         d.text((cx + dia / 2 - f_num.getlength(str(i + 1)) / 2, y + 12), str(i + 1),
                font=f_num, fill=num_fg)
         # 步骤标题一行（超宽截断，色随主题）
+        _record_box(boxes, d, f"steps_title[{i}]", (txt_x, y + 4), title_line, f_t)
         d.text((txt_x, y + 4), title_line, font=f_t, fill=title_fg)
         # 说明：横版 1 行 / 竖版最多 2 行折行（色随主题）
         dy = y + 58
-        for ln in desc_lines:
+        for j, ln in enumerate(desc_lines):
+            _record_box(boxes, d, f"steps_desc[{i}][{j}]", (txt_x, dy), ln, f_d)
             d.text((txt_x, dy), ln, font=f_d, fill=desc_fg)
             dy += 38
         # 步骤间向下箭头（最后一步不加，色随主题）
         if i < len(steps) - 1:
-            d.text((cx + 8, y + row_h - 38), "↓", font=load_fonts(30), fill=arrow_fg)
+            f_arrow = load_fonts(30)
+            _record_box(boxes, d, f"steps_arrow[{i}]", (cx + 8, y + row_h - 38), "↓", f_arrow)
+            d.text((cx + 8, y + row_h - 38), "↓", font=f_arrow, fill=arrow_fg)
         y += row_h
 
     out = Path(out)
@@ -379,7 +416,7 @@ def draw_steps(steps: list[tuple[str, str]], out: Path | str,
 
 
 def draw_pitfalls(items: list[str], out: Path | str,
-                  accent=None, size="16:9", theme="classic") -> Path:
+                  accent=None, size="16:9", theme="classic", boxes=None) -> Path:
     """避坑提示图：编号 + 提示文本卡片（多尺寸 + 多配色版式自适应）。
 
     横版：每卡最多 2 行折行；竖版：放宽到 3 行，卡片高度随行数自适应。
@@ -389,6 +426,7 @@ def draw_pitfalls(items: list[str], out: Path | str,
     :param accent: 强调色覆盖（None 时取 theme 调色板，兼容旧调用）
     :param size: 尺寸预设 "16:9"/"9:16"/"3:4" 或 (宽, 高) 自定义元组
     :param theme: 配色主题名（THEME_PRESETS 键），默认 classic 与历史产物一致
+    :param boxes: 可选 list，传入则登记每个真实文字框供 readcheck 做边缘/碰撞检查
     :return: 输出路径
     """
     w, h = _resolve_size(size)
@@ -417,6 +455,7 @@ def draw_pitfalls(items: list[str], out: Path | str,
     H = head + flow + 60
     img = Image.new("RGB", (w, int(H)), bg)
     d = ImageDraw.Draw(img)
+    _record_box(boxes, d, "pitfalls_heading", (60, 40), "避坑提示", f_t)
     d.text((60, 40), "避坑提示", font=f_t, fill=accent)
 
     dia = 56 if big else 44  # 编号圆直径随档位
@@ -426,13 +465,17 @@ def draw_pitfalls(items: list[str], out: Path | str,
         d.rounded_rectangle((60, y, w - 60, y + card_h), radius=16, fill=card_fill)
         d.ellipse((84, y + 26, 84 + dia, y + 26 + dia), fill=accent)
         f_num = load_fonts(30 if big else 24, bold=True)
+        _record_box(boxes, d, f"pitfalls_num[{i}]",
+                    (84 + dia / 2 - f_num.getlength(str(i + 1)) / 2, y + 26 + dia / 3),
+                    str(i + 1), f_num)
         d.text((84 + dia / 2 - f_num.getlength(str(i + 1)) / 2, y + 26 + dia / 3),
                str(i + 1), font=f_num, fill=num_fg)
         # 提示文本折行绘制（行数已在 layout 阶段确定，色随主题）
         tx = 170 if big else 130
         ty = y + 22
         line_h = 40 if big else 32
-        for ln in lines:
+        for j, ln in enumerate(lines):
+            _record_box(boxes, d, f"pitfalls_item[{i}][{j}]", (tx, ty), ln, f_b)
             d.text((tx, ty), ln, font=f_b, fill=text_fg)
             ty += line_h
         y += card_h + 20

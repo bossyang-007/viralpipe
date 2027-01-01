@@ -24,10 +24,11 @@
 # 版本升级 0.19.0 → 0.20.0：真口型时序自然度与音字同步——递推参考/零相位平滑/mel插值/字幕实测发声对齐
 # 版本升级 0.20.0 → 0.21.0：增强自适应门控——真实渲染帧清晰度/脸框分辨率中位数决策，跳过冗余 GFPGAN
 # 版本升级 0.21.0 → 0.22.0：确定性指标门 + 结构化根因分类回执（gates 模块）
-__version__ = "0.22.0"
+# 版本升级 0.22.0 → 0.23.0：帧级 readcheck 门禁（受控文字框碰撞/边缘 + 空白/冻结/闪烁/重复帧）
+__version__ = "0.23.0"
 
 # 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
-from . import article, audio_check, avatar, draw, enhance, gates, ledger, lipsync, manifest, mastering, mixing, narration, qc, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
+from . import article, audio_check, avatar, draw, enhance, gates, ledger, lipsync, manifest, mastering, mixing, narration, qc, readcheck, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
 
 # 多配色主题候选封面（backlog 落地）：常用入口一层可达
 from .draw import THEME_ORDER, THEME_PRESETS, draw_all_themes, resolve_theme  # noqa: F401
@@ -94,4 +95,11 @@ from .gates import (  # noqa: F401
     CATEGORIES, CODE_CATALOG, GATE_SCHEMA, assert_gate_ok, build_decisions,
     classify_failure, dump_report as dump_gate_report, format_report as format_gate_report,
     normalize_report, run_gate,
+)
+
+# 帧级 readcheck 门禁（阶段29）：受控文字框碰撞/边缘 + 空白/冻结/闪烁/重复帧
+from .readcheck import (  # noqa: F401
+    READCHECK_METRICS, READCHECK_SCHEMA, analyze_frames, check_text_boxes,
+    check_video, dump_report as dump_readcheck_report, format_report as format_readcheck_report,
+    normalize_boxes, normalize_intentional, resolve_metrics, run_readcheck,
 )

@@ -81,6 +81,12 @@ CATEGORIES = {
         "remedy": "按增强自适应门控建议提高源图清晰度或启用 GFPGAN；口型抖动调 high temporal_smooth",
         "verify": "python -m viralpipe.cli lipsync --config <视频配置.json> --photo <照片.png> --check-only",
     },
+    "frame_readcheck": {
+        "label": "帧级画面与文字碰撞",
+        "root_cause": "文字框距边不足/两两碰撞/越出画布，或成片出现空白帧、冻结段、闪烁、重复帧",
+        "remedy": "按 readcheck 报告定位帧区间或文字框，缩短/重排文案或补足画面变化；有意静止写入意图豁免台账（须带理由）",
+        "verify": "python -m viralpipe.cli readcheck --video <成片.mp4> --strict",
+    },
     "unknown": {
         "label": "未分类问题",
         "root_cause": "尚未登记到根因目录的新错误码，需要人工归因后固化进 CODE_CATALOG",
@@ -156,6 +162,16 @@ CODE_CATALOG = {
     "enhance_model_missing": ("visual_gate", "GFPGAN 权重缺失导致增强降级", "配置 VP_ENHANCE_MODEL 指向外置权重，或显式 enhance=none"),
     "face_too_small": ("visual_gate", "脸框分辨率低于口增强下限", "换更高分辨率源照片或调大 face_box"),
     "mouth_sync_low": ("visual_gate", "唇音相关性偏低或帧间抖动偏大", "提高 temporal_smooth（默认 0.45），核对参考照与音色同源"),
+    # 帧级 readcheck（文字框几何 + 成片帧级异常）
+    "text_edge_margin": ("frame_readcheck", "文字框距画布边缘小于 14px", "把该文字框收进安全边距内重出图，或在意图豁免台账写明理由"),
+    "text_box_overlap": ("frame_readcheck", "两文字框交叠占较小框面积超过 32%", "重排文字位置/缩短文案，或登记带理由的 overlap 豁免"),
+    "text_box_out_of_canvas": ("frame_readcheck", "文字框越出画布边界", "缩短文案或改用对应画幅版式重出图"),
+    "frame_readcheck_no_frames": ("frame_readcheck", "视频未解码到任何可检查帧", "核对成片编码与分辨率，重出片后复测"),
+    "frame_blank": ("frame_readcheck", "出现空白帧（灰度标准差过低或亮度贴黑/贴白）", "定位帧区间补画面内容，或有理有据写入 blank 意图豁免"),
+    "frame_frozen": ("frame_readcheck", "画面死帧超过 200ms（像素实质不变）", "定位死帧区间重渲，或有理有据写入 freeze 意图豁免"),
+    "frame_static_long": ("frame_readcheck", "低运动静态讲解页超过 200ms（字幕仍有变化）", "确定性教程常见形态；如需持续运动可加镜头变化或写入带理由的 freeze 豁免，--strict 下同样拦截"),
+    "frame_flicker": ("frame_readcheck", "5 帧窗口亮度跳变超过 35%", "排查闪白/闪黑帧并重渲该段，或有理有据写入 flicker 意图豁免"),
+    "frame_duplicate": ("frame_readcheck", "非相邻 pHash 重复帧超 1%", "核对是否误复用同一帧，重渲重复段"),
 }
 
 # 错误码前缀兜底规则（按最长前缀匹配）
@@ -181,6 +197,8 @@ PREFIX_RULES = (
     ("enhance_", "visual_gate"),
     ("face_", "visual_gate"),
     ("mouth_", "visual_gate"),
+    ("text_", "frame_readcheck"),
+    ("frame_", "frame_readcheck"),
 )
 
 # 问题条目里 detail 字段的候选键（兼容各历史模块）
@@ -305,7 +323,8 @@ def _load_json_arg(value, label: str):
 
 def run_gate(*, video=None, config=None, spec=None, narration=None, audio=None,
              audio_texts=None, strict: bool = False, limits: dict | None = None,
-             stages: dict | None = None) -> dict:
+             stages: dict | None = None, readcheck: bool = False, boxes=None,
+             size="16:9", intentional=None) -> dict:
     """统一交付门：汇总各模块实测报告，输出结构化根因分类回执。
 
     所有输入都是可选的；传入哪几项就跑哪几道门。另支持 stages 注入外部已跑好的
@@ -320,6 +339,10 @@ def run_gate(*, video=None, config=None, spec=None, narration=None, audio=None,
     :param strict: True 时警告也算不通过
     :param limits: 透传给 audio_check.resolve_limits 的阈值覆盖
     :param stages: 额外注入的模块回执 {阶段名: 回执 dict}
+    :param readcheck: True 时对 video 额外跑帧级 readcheck 门禁（显式开启保向后兼容）
+    :param boxes: 受控绘制 API 登记的文字框列表（配合 readcheck 做几何检查）
+    :param size: 文字框所属画幅预设（16:9/9:16/3:4）
+    :param intentional: 帧级意图豁免台账（须带理由）
     :return: 含 schema/ok/strict/stages/findings/decisions/summary 的结构化回执
     """
     collected: list[tuple[str, dict]] = []
@@ -331,6 +354,13 @@ def run_gate(*, video=None, config=None, spec=None, narration=None, audio=None,
         rec = check_video_audio(video, limits=limits, strict=False)
         collected.append(("audio_check", rec))
         log.info("指标门 audio_check: %s", "PASS" if rec["ok"] else "FAIL")
+    # 1b) 帧级 readcheck 门禁（显式开启，与音轨门禁互补）
+    if readcheck or boxes is not None:
+        from viralpipe.readcheck import run_readcheck
+        rc = run_readcheck(video=video if readcheck else None, boxes=boxes,
+                           size=size, intentional=intentional, strict=False)
+        collected.append(("readcheck", rc))
+        log.info("指标门 readcheck: %s", "PASS" if rc["all_ok"] else "FAIL")
     # 2) 镜头停留时间轴
     if config is not None:
         from viralpipe.timeline import check_timeline
@@ -421,11 +451,14 @@ def run_gate(*, video=None, config=None, spec=None, narration=None, audio=None,
 
 def assert_gate_ok(*, video=None, config=None, spec=None, narration=None,
                    audio=None, audio_texts=None, strict: bool = False,
-                   limits: dict | None = None, stages: dict | None = None) -> dict:
+                   limits: dict | None = None, stages: dict | None = None,
+                   readcheck: bool = False, boxes=None, size="16:9",
+                   intentional=None) -> dict:
     """交付门断言：任一硬错误直接拒绝交付，并附根因分类与机械补救动作。"""
     rec = run_gate(video=video, config=config, spec=spec, narration=narration,
                    audio=audio, audio_texts=audio_texts, strict=strict,
-                   limits=limits, stages=stages)
+                   limits=limits, stages=stages, readcheck=readcheck,
+                   boxes=boxes, size=size, intentional=intentional)
     if not rec["ok"]:
         codes = [f["code"] for f in rec["findings"] if f["severity"] == "error"]
         raise ValueError(f"交付指标门未通过（{','.join(codes[:8])}）：\n{format_report(rec)}")
