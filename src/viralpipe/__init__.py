@@ -23,10 +23,11 @@
 # 版本升级 0.18.0 → 0.19.0：最终成片音轨实测门禁——拦截无声/静音成片流出（audio_check 模块）
 # 版本升级 0.19.0 → 0.20.0：真口型时序自然度与音字同步——递推参考/零相位平滑/mel插值/字幕实测发声对齐
 # 版本升级 0.20.0 → 0.21.0：增强自适应门控——真实渲染帧清晰度/脸框分辨率中位数决策，跳过冗余 GFPGAN
-__version__ = "0.21.0"
+# 版本升级 0.21.0 → 0.22.0：确定性指标门 + 结构化根因分类回执（gates 模块）
+__version__ = "0.22.0"
 
 # 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
-from . import article, audio_check, avatar, draw, enhance, ledger, lipsync, manifest, mastering, mixing, narration, qc, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
+from . import article, audio_check, avatar, draw, enhance, gates, ledger, lipsync, manifest, mastering, mixing, narration, qc, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
 
 # 多配色主题候选封面（backlog 落地）：常用入口一层可达
 from .draw import THEME_ORDER, THEME_PRESETS, draw_all_themes, resolve_theme  # noqa: F401
@@ -86,4 +87,11 @@ from .enhance import (  # noqa: F401
 from .audio_check import (  # noqa: F401
     AUDIO_CHECK_SCHEMA, AUDIO_LIMITS, assert_audio_ok, check_video_audio,
     dump_report as dump_audio_report, format_report as format_audio_report,
+)
+
+# 确定性指标门 + 结构化根因分类回执（阶段28）：统一汇总质检并给机械补救动作
+from .gates import (  # noqa: F401
+    CATEGORIES, CODE_CATALOG, GATE_SCHEMA, assert_gate_ok, build_decisions,
+    classify_failure, dump_report as dump_gate_report, format_report as format_gate_report,
+    normalize_report, run_gate,
 )

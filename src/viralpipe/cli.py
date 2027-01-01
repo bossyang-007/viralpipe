@@ -644,6 +644,39 @@ def _cmd_audio_check(args: argparse.Namespace) -> int:
     return 0 if rec["ok"] else 1
 
 
+def _cmd_gate(args: argparse.Namespace) -> int:
+    """gate：统一确定性指标门 + 结构化根因分类回执，退出码 0=PASS / 1=FAIL / 2=参数错误。"""
+    from viralpipe.gates import dump_report, format_report, run_gate
+
+    # 可选注入外部模块回执（NAME=PATH，逗号分隔或重复传参）
+    stages = {}
+    for spec in args.stage_report or []:
+        if "=" not in spec:
+            log.error("阶段回执格式应为 NAME=PATH：%s", spec)
+            return 2
+        name, path = spec.split("=", 1)
+        try:
+            stages[name.strip()] = json.loads(Path(path.strip()).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            log.error("阶段回执读取/解析失败：%s (%s)", spec, e)
+            return 2
+    try:
+        rec = run_gate(
+            video=args.video, config=args.config, spec=args.spec,
+            narration=args.text, audio=args.audio,
+            strict=args.strict, stages=stages or None,
+        )
+    except (ValueError, OSError, RuntimeError) as e:
+        log.error("指标门执行失败: %s", e)
+        return 2
+    if args.out:
+        dump_report(rec, args.out, as_json=args.out.lower().endswith(".json"))
+    if args.report:
+        dump_report(rec, args.report)
+    log.info("\n%s", format_report(rec))
+    return 0 if rec["ok"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     """命令行主入口：argparse 多子命令分发。
 
@@ -973,6 +1006,20 @@ def main(argv: list[str] | None = None) -> int:
     p_ac.add_argument("--out", default=None, help="输出回执（.json 或 .txt）")
     p_ac.add_argument("--report", default=None, help="输出可读文本回执")
     p_ac.set_defaults(func=_cmd_audio_check)
+
+    # gate：统一交付指标门（汇总各模块实测报告 + 结构化根因分类回执）
+    p_gate = sub.add_parser("gate", help="确定性指标门：统一汇总质检并给结构化根因与机械补救")
+    p_gate.add_argument("--video", default=None, help="最终成片 mp4（强制实测音轨门禁）")
+    p_gate.add_argument("--config", default=None, help="视频配置 JSON（镜头停留时间轴）")
+    p_gate.add_argument("--spec", default=None, help="出图 spec JSON（版面/语速/画面质检）")
+    p_gate.add_argument("--text", default=None, help="口播文案（节奏检查）")
+    p_gate.add_argument("--audio", nargs="+", default=None, help="配音段音频路径（可多个）")
+    p_gate.add_argument("--stage-report", action="append", default=None,
+                        help="注入外部模块回执 NAME=PATH（可重复，如 subtitle=sub.json）")
+    p_gate.add_argument("--strict", action="store_true", help="警告也算不通过")
+    p_gate.add_argument("--out", default=None, help="输出回执（.json 或 .txt）")
+    p_gate.add_argument("--report", default=None, help="输出可读文本回执")
+    p_gate.set_defaults(func=_cmd_gate)
 
     args = p.parse_args(argv)
     return args.func(args)
