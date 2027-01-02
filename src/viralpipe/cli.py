@@ -720,6 +720,57 @@ def _cmd_scene_audio_qc(args: argparse.Namespace) -> int:
     return 0 if rec["ok"] else 1
 
 
+def _cmd_facts_extract(args: argparse.Namespace) -> int:
+    """facts-extract：抽出稿件里的候选事实句并落 facts.md 表格模板，退出码 0/2。"""
+    from viralpipe.facts import dump_report as dump_claims, extract_claims
+
+    claims = extract_claims(args.text)
+    if args.out:
+        # 生成可直接填写的 Markdown 事实表模板（状态留空，禁止自动填「已核」）
+        lines = [
+            "# 事实清单 facts.md",
+            "",
+            "> 逐条回源：已核/二手须填 URL 与来源日期，计算须填算式；查不到的删掉或标未核实。",
+            "",
+            "| 事实id | 断言 | 状态 | 出处 | 来源日期 | 证据等级 | 算式 | 备注 | 版本 | 用在 |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        ]
+        for cl in claims:
+            lines.append(f"| {cl['id']} | {cl['text'].replace('|', '｜')} |  |  |  |  |  |  |  | 第{cl['line']}行 |")
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        log.info("事实表模板已写入：%s", out)
+    if args.report:
+        dump_claims({"claims": claims, "errors": [], "warnings": [],
+                     "ok": True, "summary": {"claim_count": len(claims)}}, args.report)
+    log.info("候选事实句 %d 条：", len(claims))
+    for cl in claims[:20]:
+        log.info("  [%s] 第%d行 %s (%s)", cl["id"], cl["line"], cl["text"][:70], "/".join(cl["reasons"]))
+    return 0
+
+
+def _cmd_facts_qc(args: argparse.Namespace) -> int:
+    """facts-qc：事实清单与出处溯源门禁，退出码 0=PASS / 1=FAIL / 2=参数错误。"""
+    from viralpipe.facts import dump_report, format_report, run_facts_qc
+
+    try:
+        rec = run_facts_qc(
+            args.facts, text=args.text, spec=_load_json_arg(args.spec, "出图 spec"),
+            narration=args.narration, strict=args.strict,
+            limits={"max_age_days": args.max_age_days} if args.max_age_days is not None else None,
+        )
+    except (ValueError, OSError, RuntimeError) as e:
+        log.error("事实清单门禁执行失败: %s", e)
+        return 2
+    if args.out:
+        dump_report(rec, args.out, as_json=args.out.lower().endswith(".json"))
+    if args.report:
+        dump_report(rec, args.report)
+    log.info("\n%s", format_report(rec))
+    return 0 if rec["ok"] else 1
+
+
 def _cmd_gate(args: argparse.Namespace) -> int:
     """gate：统一确定性指标门 + 结构化根因分类回执，退出码 0=PASS / 1=FAIL / 2=参数错误。"""
     from viralpipe.gates import dump_report, format_report, run_gate
@@ -746,6 +797,9 @@ def _cmd_gate(args: argparse.Namespace) -> int:
             size=args.size,
             intentional=_load_json_arg(args.intentional, "意图豁免台账"),
             scene_files=args.scene_files,
+            facts=args.facts, facts_text=args.facts_text,
+            facts_spec=_load_json_arg(args.facts_spec, "事实门禁出图 spec"),
+            facts_narration=args.facts_narration,
         )
     except (ValueError, OSError, RuntimeError) as e:
         log.error("指标门执行失败: %s", e)
@@ -1121,6 +1175,25 @@ def main(argv: list[str] | None = None) -> int:
     p_sa.add_argument("--report", default=None, help="输出可读文本回执")
     p_sa.set_defaults(func=_cmd_scene_audio_qc)
 
+    # facts-extract / facts-qc：事实清单与版本化出处溯源门禁（阶段 31）
+    p_fe = sub.add_parser("facts-extract", help="抽出稿件候选事实句并落 facts.md 表格模板")
+    p_fe.add_argument("--text", required=True, help="稿件文本文件（或内联文本）")
+    p_fe.add_argument("--out", default=None, help="输出 facts.md 模板路径")
+    p_fe.add_argument("--report", default=None, help="输出候选事实句 JSON 回执")
+    p_fe.set_defaults(func=_cmd_facts_extract)
+
+    p_fq = sub.add_parser("facts-qc", help="事实清单与出处溯源门禁，退出码 0/1/2")
+    p_fq.add_argument("--facts", required=True, help="事实表（facts.md / facts.json / 内联 JSON）")
+    p_fq.add_argument("--text", default=None, help="稿件正文（文件或内联文本）")
+    p_fq.add_argument("--spec", default=None, help="出图 spec JSON（核对画面数字出处）")
+    p_fq.add_argument("--narration", default=None, help="口播稿文本/JSON（核对旁白数字出处）")
+    p_fq.add_argument("--max-age-days", dest="max_age_days", type=int, default=None,
+                      help="来源日期过期警告阈值（默认 365 天）")
+    p_fq.add_argument("--strict", action="store_true", help="警告也算不通过")
+    p_fq.add_argument("--out", default=None, help="输出回执（.json 或 .txt）")
+    p_fq.add_argument("--report", default=None, help="输出可读文本回执")
+    p_fq.set_defaults(func=_cmd_facts_qc)
+
     # gate：统一交付指标门（汇总各模块实测报告 + 结构化根因分类回执）
     p_gate = sub.add_parser("gate", help="确定性指标门：统一汇总质检并给结构化根因与机械补救")
     p_gate.add_argument("--video", default=None, help="最终成片 mp4（强制实测音轨门禁）")
@@ -1137,6 +1210,10 @@ def main(argv: list[str] | None = None) -> int:
     p_gate.add_argument("--intentional", default=None, help="意图豁免台账 JSON 文件或内联 JSON")
     p_gate.add_argument("--scene-files", nargs="+", default=None,
                         help="分场音频路径列表（跑分场响度与底噪保护门）")
+    p_gate.add_argument("--facts", default=None, help="事实表（facts.md / facts.json，跑出处溯源门）")
+    p_gate.add_argument("--facts-text", default=None, help="事实门禁核对的稿件正文（缺省用 --text）")
+    p_gate.add_argument("--facts-spec", default=None, help="事实门禁核对的出图 spec（缺省用 --spec）")
+    p_gate.add_argument("--facts-narration", default=None, help="事实门禁核对的口播稿")
     p_gate.add_argument("--strict", action="store_true", help="警告也算不通过")
     p_gate.add_argument("--out", default=None, help="输出回执（.json 或 .txt）")
     p_gate.add_argument("--report", default=None, help="输出可读文本回执")

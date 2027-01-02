@@ -26,10 +26,11 @@
 # 版本升级 0.21.0 → 0.22.0：确定性指标门 + 结构化根因分类回执（gates 模块）
 # 版本升级 0.22.0 → 0.23.0：帧级 readcheck 门禁（受控文字框碰撞/边缘 + 空白/冻结/闪烁/重复帧）
 # 版本升级 0.23.0 → 0.24.0：分场响度与底噪保护门（逐场LUFS/2-5kHz/底噪/跳变 + 受限增益规划）
-__version__ = "0.24.0"
+# 版本升级 0.24.0 → 0.25.0：事实清单与版本化出处溯源门禁（facts 模块）
+__version__ = "0.25.0"
 
 # 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
-from . import article, audio_check, avatar, draw, enhance, gates, ledger, lipsync, manifest, mastering, mixing, narration, qc, readcheck, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
+from . import article, audio_check, avatar, draw, enhance, facts, gates, ledger, lipsync, manifest, mastering, mixing, narration, qc, readcheck, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
 
 # 多配色主题候选封面（backlog 落地）：常用入口一层可达
 from .draw import THEME_ORDER, THEME_PRESETS, draw_all_themes, resolve_theme  # noqa: F401
@@ -110,4 +111,10 @@ from .scene_audio import (  # noqa: F401
     SCENE_AUDIO_SCHEMA, SCENE_LIMITS, check_scene_audio, dump_report as dump_scene_audio_report,
     format_report as format_scene_audio_report, normalize_scenes, plan_scene_gains,
     resolve_limits as resolve_scene_limits, run_scene_audio_qc,
+)
+
+# 事实清单与版本化出处溯源门禁（阶段31）：每个数字/日期/引文都能回源
+from .facts import (  # noqa: F401
+    FACT_LIMITS, FACTS_SCHEMA, STATUS_LABELS, check_facts, dump_report as dump_facts_report,
+    extract_claims, format_report as format_facts_report, normalize_facts, run_facts_qc,
 )

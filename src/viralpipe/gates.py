@@ -93,6 +93,12 @@ CATEGORIES = {
         "remedy": "按 scene-audio-qc 的 gain_plan 逐场按受限增益调整；底噪受限时先降噪/重录，宁留音量差也不把底噪拉爆",
         "verify": "python -m viralpipe.cli scene-audio-qc --files <段音频...>",
     },
+    "facts": {
+        "label": "事实清单与出处溯源",
+        "root_cause": "数字/日期/引文缺出处 URL 或来源日期、状态未核、计算缺算式、稿中事实句无条目或画面数字凭空出现",
+        "remedy": "先用 facts-extract 列候选事实句，逐条回源补 facts.md（链接+日期+证据等级），未核实的一律删掉或改成不带数字的说法，再跑 facts-qc 复验",
+        "verify": "python -m viralpipe.cli facts-qc --facts <facts.md> --text <稿.txt>",
+    },
     "unknown": {
         "label": "未分类问题",
         "root_cause": "尚未登记到根因目录的新错误码，需要人工归因后固化进 CODE_CATALOG",
@@ -192,6 +198,25 @@ CODE_CATALOG = {
     "scene_noise_floor_warn": ("scene_audio", "底噪 10 分位高于 -48 dBFS", "留意底噪是否被后续增益放大，优先在增益规划中截断"),
     "scene_gain_limited_by_noise": ("scene_audio", "为保底噪把单场上调增益截断", "宁留音量差不拉爆底噪；若需继续提亮请先做降噪"),
     "scene_gain_capped": ("scene_audio", "单场上调增益达 6 dB 上限", "先降底噪或重录该段，再按 gain_plan 归一"),
+    # 事实清单与出处溯源（facts）
+    "fact_claim_empty": ("facts", "事实表条目缺少断言正文", "补齐 claim 正文或删除该空行"),
+    "fact_id_duplicate": ("facts", "事实 ID 重复", "合并重复条目或给不同断言单独成行"),
+    "fact_status_invalid": ("facts", "事实状态未填或不在允许集合内", "按 verified/secondary/computed/illustrative/opinion/unverified/not_found 填写"),
+    "fact_status_missing": ("facts", "事实状态未填", "先逐条回源核查并填状态，禁止留空"),
+    "fact_unverified": ("facts", "未核实/未找到出处的断言仍留在稿中", "删掉该断言或改成不带数字的说法，禁止猜测补数"),
+    "fact_url_missing": ("facts", "已核/二手条目缺少出处 URL", "打开官方原页或主流媒体报道，把真实链接填进 source_url"),
+    "fact_url_invalid": ("facts", "出处不是 http(s) 链接", "填写可访问的原始页面 URL，搜索摘要不算出处"),
+    "fact_date_missing": ("facts", "已核/二手条目缺少来源日期或访问日期", "补来源发布/更新日期；页面无日期则写访问日期并在备注注明"),
+    "fact_date_invalid": ("facts", "来源日期格式不合法", "改用 YYYY-MM-DD 格式"),
+    "fact_date_future": ("facts", "来源日期晚于今天", "核对日期笔误并改正"),
+    "fact_formula_missing": ("facts", "计算状态缺算式", "在 formula 写明派生数字的算式与口径"),
+    "fact_evidence_invalid": ("facts", "证据等级不在允许集合内", "按 measured/official/conditional/secondary/unverified 填写"),
+    "fact_conflict_undocumented": ("facts", "同一断言出现冲突口径且未写分歧说明", "以一手来源为准并在 note 写清冲突点，不取中间值"),
+    "fact_claim_uncovered": ("facts", "稿中候选事实句没有事实表条目覆盖", "先用 facts-extract 列全候选句，再逐条回源补进 facts.md"),
+    "fact_claim_unmatched": ("facts", "事实表条目在稿中找不到对应", "稿件改了事实表没跟上，删除多余条目或更新断言"),
+    "fact_number_unsourced": ("facts", "画面或旁白出现的事实表与原稿均无出处的数字", "把该数字回源登记进 facts.md 或从画面/旁白删掉"),
+    "fact_stale_date": ("facts", "来源日期超过时效阈值", "重新打开原页核对是否变化，更新来源日期"),
+    "fact_conditional_no_note": ("facts", "条件性事实缺条件说明", "在 note 写清订阅/版本/平台条件，正文紧邻说明"),
 }
 
 # 错误码前缀兜底规则（按最长前缀匹配）
@@ -220,6 +245,8 @@ PREFIX_RULES = (
     ("text_", "frame_readcheck"),
     ("frame_", "frame_readcheck"),
     ("scene_", "scene_audio"),
+    ("fact_", "facts"),
+    ("facts_", "facts"),
 )
 
 # 问题条目里 detail 字段的候选键（兼容各历史模块）
@@ -346,7 +373,8 @@ def run_gate(*, video=None, config=None, spec=None, narration=None, audio=None,
              audio_texts=None, strict: bool = False, limits: dict | None = None,
              stages: dict | None = None, readcheck: bool = False, boxes=None,
              size="16:9", intentional=None, scene_files=None,
-             scene_limits: dict | None = None) -> dict:
+             scene_limits: dict | None = None, facts=None, facts_text=None,
+             facts_spec=None, facts_narration=None, facts_limits=None) -> dict:
     """统一交付门：汇总各模块实测报告，输出结构化根因分类回执。
 
     所有输入都是可选的；传入哪几项就跑哪几道门。另支持 stages 注入外部已跑好的
@@ -367,6 +395,11 @@ def run_gate(*, video=None, config=None, spec=None, narration=None, audio=None,
     :param intentional: 帧级意图豁免台账（须带理由）
     :param scene_files: 分场音频路径列表（跑 scene_audio 分场响度与底噪保护门）
     :param scene_limits: 透传给 scene_audio.resolve_limits 的阈值覆盖
+    :param facts: 事实表（facts.md / facts.json / list[dict]），传入即跑出处溯源门禁
+    :param facts_text: 事实门禁核对的稿件正文（缺省用 narration 或 spec 兜底）
+    :param facts_spec: 事实门禁核对的出图 spec（画面数字溯源）
+    :param facts_narration: 事实门禁核对的口播稿（旁白数字溯源）
+    :param facts_limits: 透传给 facts.check_facts 的阈值覆盖
     :return: 含 schema/ok/strict/stages/findings/decisions/summary 的结构化回执
     """
     collected: list[tuple[str, dict]] = []
@@ -429,6 +462,16 @@ def run_gate(*, video=None, config=None, spec=None, narration=None, audio=None,
         rec = run_scene_audio_qc(files=scene_files, limits=scene_limits, strict=False)
         collected.append(("scene_audio", rec))
         log.info("指标门 scene_audio: %s", "PASS" if rec["ok"] else "FAIL")
+    # 5c) 事实清单与出处溯源（显式传入事实表时执行；稿件缺省用 narration/spec 兜底）
+    if facts is not None:
+        from viralpipe.facts import run_facts_qc
+        inputs["facts"] = str(facts) if isinstance(facts, (str, Path)) else "<dict>"
+        ftext = facts_text if facts_text is not None else narration
+        fspec = facts_spec if facts_spec is not None else spec
+        rec = run_facts_qc(facts, text=ftext, spec=fspec, narration=facts_narration,
+                           strict=False, limits=facts_limits)
+        collected.append(("facts", rec))
+        log.info("指标门 facts: %s", "PASS" if rec["ok"] else "FAIL")
     # 6) 外部模块回执注入（如 subtitle / ledger / mastering / enhance 门控结果）
     if stages:
         for name, rep in stages.items():
@@ -486,13 +529,16 @@ def assert_gate_ok(*, video=None, config=None, spec=None, narration=None,
                    limits: dict | None = None, stages: dict | None = None,
                    readcheck: bool = False, boxes=None, size="16:9",
                    intentional=None, scene_files=None,
-                   scene_limits: dict | None = None) -> dict:
+                   scene_limits: dict | None = None, facts=None, facts_text=None,
+                   facts_spec=None, facts_narration=None, facts_limits=None) -> dict:
     """交付门断言：任一硬错误直接拒绝交付，并附根因分类与机械补救动作。"""
     rec = run_gate(video=video, config=config, spec=spec, narration=narration,
                    audio=audio, audio_texts=audio_texts, strict=strict,
                    limits=limits, stages=stages, readcheck=readcheck,
                    boxes=boxes, size=size, intentional=intentional,
-                   scene_files=scene_files, scene_limits=scene_limits)
+                   scene_files=scene_files, scene_limits=scene_limits,
+                   facts=facts, facts_text=facts_text, facts_spec=facts_spec,
+                   facts_narration=facts_narration, facts_limits=facts_limits)
     if not rec["ok"]:
         codes = [f["code"] for f in rec["findings"] if f["severity"] == "error"]
         raise ValueError(f"交付指标门未通过（{','.join(codes[:8])}）：\n{format_report(rec)}")
