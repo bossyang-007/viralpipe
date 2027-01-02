@@ -43,7 +43,7 @@ def test_categories_cover_all_registered_codes():
     """CODE_CATALOG 所有分类都必须存在于 CATEGORIES，防止脏配置。"""
     assert set(gates.CATEGORIES) - {"unknown"} == {
         "audio_track", "audio_mastering", "narration", "subtitle",
-        "layout", "timeline", "content_ledger", "visual_gate", "frame_readcheck",
+        "layout", "timeline", "content_ledger", "visual_gate", "frame_readcheck", "scene_audio",
     }
     for code, (cat, cause, remedy) in gates.CODE_CATALOG.items():
         assert cat in gates.CATEGORIES, code

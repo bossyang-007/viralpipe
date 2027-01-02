@@ -87,6 +87,12 @@ CATEGORIES = {
         "remedy": "按 readcheck 报告定位帧区间或文字框，缩短/重排文案或补足画面变化；有意静止写入意图豁免台账（须带理由）",
         "verify": "python -m viralpipe.cli readcheck --video <成片.mp4> --strict",
     },
+    "scene_audio": {
+        "label": "分场响度与底噪保护",
+        "root_cause": "整片响度达标但单场过响/过轻、相邻镜头跳变过大、2–5kHz 齿音刺耳或底噪偏高",
+        "remedy": "按 scene-audio-qc 的 gain_plan 逐场按受限增益调整；底噪受限时先降噪/重录，宁留音量差也不把底噪拉爆",
+        "verify": "python -m viralpipe.cli scene-audio-qc --files <段音频...>",
+    },
     "unknown": {
         "label": "未分类问题",
         "root_cause": "尚未登记到根因目录的新错误码，需要人工归因后固化进 CODE_CATALOG",
@@ -172,6 +178,20 @@ CODE_CATALOG = {
     "frame_static_long": ("frame_readcheck", "低运动静态讲解页超过 200ms（字幕仍有变化）", "确定性教程常见形态；如需持续运动可加镜头变化或写入带理由的 freeze 豁免，--strict 下同样拦截"),
     "frame_flicker": ("frame_readcheck", "5 帧窗口亮度跳变超过 35%", "排查闪白/闪黑帧并重渲该段，或有理有据写入 flicker 意图豁免"),
     "frame_duplicate": ("frame_readcheck", "非相邻 pHash 重复帧超 1%", "核对是否误复用同一帧，重渲重复段"),
+    # 分场响度与底噪保护（scene_audio）
+    "scene_unreadable": ("scene_audio", "单场音频无法解码或无采样数据", "检查该段文件是否损坏或路径含非法字符，重合成该段后复测"),
+    "scene_too_short": ("scene_audio", "单场时长低于 0.4s，EBU R128 测量不可靠", "合并过短场次或补足时长后重测"),
+    "scene_loudness_unmeasurable": ("scene_audio", "单场 loudnorm 测不出 LUFS", "检查是否纯静音或过短，重合成该段"),
+    "scene_deviation_high": ("scene_audio", "单场响度偏离 -14 LUFS 超过 4 LU", "按 gain_plan 做受限增益修正，超上限先降底噪"),
+    "scene_deviation_warn": ("scene_audio", "单场响度偏离目标超过 2 LU", "可用 gain_plan 建议微调，整片合格时非硬性阻断"),
+    "scene_jump_high": ("scene_audio", "相邻场次响度跳变超过 8.9 dB", "按相邻两场 gain_plan 收敛音量差，必要时过渡淡入淡出"),
+    "scene_jump_warn": ("scene_audio", "相邻场次响度跳变超过 5 dB", "关注观感是否忽大忽小，可用 gain_plan 预对齐"),
+    "scene_harsh_high": ("scene_audio", "2–5kHz 相对能量超过 -8 dB（齿音刺耳）", "降 2–5kHz 高频或用 de-esser/均衡压齿音，避免硬抬整体增益"),
+    "scene_harsh_warn": ("scene_audio", "2–5kHz 相对能量超过 -11 dB", "试听确认齿音；必要时轻压 3kHz 附近"),
+    "scene_noise_floor_high": ("scene_audio", "底噪 10 分位高于 -42 dBFS", "先做降噪或重录干净底材，禁止靠压低语音抬高信噪比"),
+    "scene_noise_floor_warn": ("scene_audio", "底噪 10 分位高于 -48 dBFS", "留意底噪是否被后续增益放大，优先在增益规划中截断"),
+    "scene_gain_limited_by_noise": ("scene_audio", "为保底噪把单场上调增益截断", "宁留音量差不拉爆底噪；若需继续提亮请先做降噪"),
+    "scene_gain_capped": ("scene_audio", "单场上调增益达 6 dB 上限", "先降底噪或重录该段，再按 gain_plan 归一"),
 }
 
 # 错误码前缀兜底规则（按最长前缀匹配）
@@ -199,6 +219,7 @@ PREFIX_RULES = (
     ("mouth_", "visual_gate"),
     ("text_", "frame_readcheck"),
     ("frame_", "frame_readcheck"),
+    ("scene_", "scene_audio"),
 )
 
 # 问题条目里 detail 字段的候选键（兼容各历史模块）
@@ -324,7 +345,8 @@ def _load_json_arg(value, label: str):
 def run_gate(*, video=None, config=None, spec=None, narration=None, audio=None,
              audio_texts=None, strict: bool = False, limits: dict | None = None,
              stages: dict | None = None, readcheck: bool = False, boxes=None,
-             size="16:9", intentional=None) -> dict:
+             size="16:9", intentional=None, scene_files=None,
+             scene_limits: dict | None = None) -> dict:
     """统一交付门：汇总各模块实测报告，输出结构化根因分类回执。
 
     所有输入都是可选的；传入哪几项就跑哪几道门。另支持 stages 注入外部已跑好的
@@ -343,6 +365,8 @@ def run_gate(*, video=None, config=None, spec=None, narration=None, audio=None,
     :param boxes: 受控绘制 API 登记的文字框列表（配合 readcheck 做几何检查）
     :param size: 文字框所属画幅预设（16:9/9:16/3:4）
     :param intentional: 帧级意图豁免台账（须带理由）
+    :param scene_files: 分场音频路径列表（跑 scene_audio 分场响度与底噪保护门）
+    :param scene_limits: 透传给 scene_audio.resolve_limits 的阈值覆盖
     :return: 含 schema/ok/strict/stages/findings/decisions/summary 的结构化回执
     """
     collected: list[tuple[str, dict]] = []
@@ -397,6 +421,14 @@ def run_gate(*, video=None, config=None, spec=None, narration=None, audio=None,
         rec = check_audio(files, texts=audio_texts)
         collected.append(("narration_audio", rec))
         log.info("指标门 narration_audio: %s", "PASS" if rec["ok"] else "FAIL")
+    # 5b) 分场响度与底噪保护（显式传入分场音频时执行）
+    if scene_files is not None:
+        from viralpipe.scene_audio import run_scene_audio_qc
+        inputs["scene_files"] = [str(p) for p in (
+            [scene_files] if isinstance(scene_files, (str, Path)) else list(scene_files))]
+        rec = run_scene_audio_qc(files=scene_files, limits=scene_limits, strict=False)
+        collected.append(("scene_audio", rec))
+        log.info("指标门 scene_audio: %s", "PASS" if rec["ok"] else "FAIL")
     # 6) 外部模块回执注入（如 subtitle / ledger / mastering / enhance 门控结果）
     if stages:
         for name, rep in stages.items():
@@ -453,12 +485,14 @@ def assert_gate_ok(*, video=None, config=None, spec=None, narration=None,
                    audio=None, audio_texts=None, strict: bool = False,
                    limits: dict | None = None, stages: dict | None = None,
                    readcheck: bool = False, boxes=None, size="16:9",
-                   intentional=None) -> dict:
+                   intentional=None, scene_files=None,
+                   scene_limits: dict | None = None) -> dict:
     """交付门断言：任一硬错误直接拒绝交付，并附根因分类与机械补救动作。"""
     rec = run_gate(video=video, config=config, spec=spec, narration=narration,
                    audio=audio, audio_texts=audio_texts, strict=strict,
                    limits=limits, stages=stages, readcheck=readcheck,
-                   boxes=boxes, size=size, intentional=intentional)
+                   boxes=boxes, size=size, intentional=intentional,
+                   scene_files=scene_files, scene_limits=scene_limits)
     if not rec["ok"]:
         codes = [f["code"] for f in rec["findings"] if f["severity"] == "error"]
         raise ValueError(f"交付指标门未通过（{','.join(codes[:8])}）：\n{format_report(rec)}")

@@ -691,6 +691,35 @@ def _cmd_readcheck(args: argparse.Namespace) -> int:
     return 0 if rec["all_ok"] else 1
 
 
+def _cmd_scene_audio_qc(args: argparse.Namespace) -> int:
+    """scene-audio-qc：分场响度/2-5kHz/底噪/相邻跳变门，退出码 0=PASS / 1=FAIL / 2=参数错误。"""
+    from viralpipe.scene_audio import dump_report, format_report, run_scene_audio_qc
+
+    limits = {}
+    for key, val in (("target_lufs", args.target_lufs),
+                     ("max_jump_db", args.max_jump_db),
+                     ("max_harsh_ratio_db", args.max_harsh_ratio_db),
+                     ("max_noise_floor_db", args.max_noise_floor_db),
+                     ("max_gain_up_db", args.max_gain_up_db)):
+        if val is not None:
+            limits[key] = val
+    try:
+        scenes = _load_json_arg(args.scenes, "分场时间窗") if args.scenes else None
+        rec = run_scene_audio_qc(
+            files=args.files, single_file=args.audio, scenes=scenes,
+            limits=limits or None, strict=args.strict,
+        )
+    except (ValueError, OSError, RuntimeError) as e:
+        log.error("分场响度质检执行失败: %s", e)
+        return 2
+    if args.out:
+        dump_report(rec, args.out, as_json=args.out.lower().endswith(".json"))
+    if args.report:
+        dump_report(rec, args.report)
+    log.info("\n%s", format_report(rec))
+    return 0 if rec["ok"] else 1
+
+
 def _cmd_gate(args: argparse.Namespace) -> int:
     """gate：统一确定性指标门 + 结构化根因分类回执，退出码 0=PASS / 1=FAIL / 2=参数错误。"""
     from viralpipe.gates import dump_report, format_report, run_gate
@@ -716,6 +745,7 @@ def _cmd_gate(args: argparse.Namespace) -> int:
             boxes=_load_json_arg(args.boxes, "文字框"),
             size=args.size,
             intentional=_load_json_arg(args.intentional, "意图豁免台账"),
+            scene_files=args.scene_files,
         )
     except (ValueError, OSError, RuntimeError) as e:
         log.error("指标门执行失败: %s", e)
@@ -1073,6 +1103,24 @@ def main(argv: list[str] | None = None) -> int:
     p_rc.add_argument("--report", default=None, help="输出可读文本回执")
     p_rc.set_defaults(func=_cmd_readcheck)
 
+    # scene-audio-qc：分场响度与底噪保护门（阶段 30）
+    p_sa = sub.add_parser("scene-audio-qc", help="分场响度/2-5kHz刺耳度/底噪/相邻跳变质检")
+    p_sa.add_argument("--files", nargs="+", default=None,
+                      help="分场音频路径列表（每段即一场）")
+    p_sa.add_argument("--audio", default=None,
+                      help="单个音频/成片路径（配合 --scenes 切时间窗）")
+    p_sa.add_argument("--scenes", default=None,
+                      help="分场时间窗 JSON 文件或内联 JSON（时长数组 / [start,end] 数组 / dict 数组）")
+    p_sa.add_argument("--target-lufs", dest="target_lufs", type=float, default=None)
+    p_sa.add_argument("--max-jump-db", dest="max_jump_db", type=float, default=None)
+    p_sa.add_argument("--max-harsh-ratio-db", dest="max_harsh_ratio_db", type=float, default=None)
+    p_sa.add_argument("--max-noise-floor-db", dest="max_noise_floor_db", type=float, default=None)
+    p_sa.add_argument("--max-gain-up-db", dest="max_gain_up_db", type=float, default=None)
+    p_sa.add_argument("--strict", action="store_true", help="警告也算不通过")
+    p_sa.add_argument("--out", default=None, help="输出回执（.json 或 .txt）")
+    p_sa.add_argument("--report", default=None, help="输出可读文本回执")
+    p_sa.set_defaults(func=_cmd_scene_audio_qc)
+
     # gate：统一交付指标门（汇总各模块实测报告 + 结构化根因分类回执）
     p_gate = sub.add_parser("gate", help="确定性指标门：统一汇总质检并给结构化根因与机械补救")
     p_gate.add_argument("--video", default=None, help="最终成片 mp4（强制实测音轨门禁）")
@@ -1087,6 +1135,8 @@ def main(argv: list[str] | None = None) -> int:
     p_gate.add_argument("--boxes", default=None, help="文字框 JSON 文件或内联 JSON（配合 readcheck）")
     p_gate.add_argument("--size", default="16:9", help="文字框所属画幅预设")
     p_gate.add_argument("--intentional", default=None, help="意图豁免台账 JSON 文件或内联 JSON")
+    p_gate.add_argument("--scene-files", nargs="+", default=None,
+                        help="分场音频路径列表（跑分场响度与底噪保护门）")
     p_gate.add_argument("--strict", action="store_true", help="警告也算不通过")
     p_gate.add_argument("--out", default=None, help="输出回执（.json 或 .txt）")
     p_gate.add_argument("--report", default=None, help="输出可读文本回执")

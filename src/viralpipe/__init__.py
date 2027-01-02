@@ -25,7 +25,8 @@
 # 版本升级 0.20.0 → 0.21.0：增强自适应门控——真实渲染帧清晰度/脸框分辨率中位数决策，跳过冗余 GFPGAN
 # 版本升级 0.21.0 → 0.22.0：确定性指标门 + 结构化根因分类回执（gates 模块）
 # 版本升级 0.22.0 → 0.23.0：帧级 readcheck 门禁（受控文字框碰撞/边缘 + 空白/冻结/闪烁/重复帧）
-__version__ = "0.23.0"
+# 版本升级 0.23.0 → 0.24.0：分场响度与底噪保护门（逐场LUFS/2-5kHz/底噪/跳变 + 受限增益规划）
+__version__ = "0.24.0"
 
 # 便捷导出：常用入口一层可达（voice_clone=老杨音色，与 voice=晓晓并列）
 from . import article, audio_check, avatar, draw, enhance, gates, ledger, lipsync, manifest, mastering, mixing, narration, qc, readcheck, subtitle, timeline, voice, voice_clone, voice_profile, writer  # noqa: F401
@@ -102,4 +103,11 @@ from .readcheck import (  # noqa: F401
     READCHECK_METRICS, READCHECK_SCHEMA, analyze_frames, check_text_boxes,
     check_video, dump_report as dump_readcheck_report, format_report as format_readcheck_report,
     normalize_boxes, normalize_intentional, resolve_metrics, run_readcheck,
+)
+
+# 分场响度与底噪保护门（阶段30）：逐场LUFS/2-5kHz/底噪/相邻跳变 + 底噪受限增益规划
+from .scene_audio import (  # noqa: F401
+    SCENE_AUDIO_SCHEMA, SCENE_LIMITS, check_scene_audio, dump_report as dump_scene_audio_report,
+    format_report as format_scene_audio_report, normalize_scenes, plan_scene_gains,
+    resolve_limits as resolve_scene_limits, run_scene_audio_qc,
 )
